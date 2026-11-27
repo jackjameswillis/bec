@@ -2,10 +2,11 @@
 history JSON to results/.
 
 Usage:
-  /path/to/python experiments/run_es.py [--population 100] [--lr 0.1]
+  /path/to/python experiments/run_es.py [--population 100] [--lr 10]
       [--iterations 300]       [--fitness loss|accuracy] [--loss ce|hinge]
       [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--table-rows 1024]
       [--antithetic] [--sigma 0.1] [--shaping none|standardize|rank] [--bias-lr LR]
+      [--group 128] [--scale-lr LR] [--scale-sigma SIGMA]
       [--adam] [--natural] [--grad-chunk K] [--pop-chunk K] [--diagnostics]
       [--save-theta] [--out PATH] [--hidden 64] [--layers 1]
       [--scale fixed|he|none] [--activation sign|relu] [--chunk 8192]
@@ -31,7 +32,9 @@ from experiments._names import es_stem
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--population", type=int, default=100)
-    parser.add_argument("--lr", type=float, default=0.1)
+    parser.add_argument("--lr", type=float, default=10.0,
+                        help="learning rate on the population-mean gradient "
+                             "(so it does not need 1/P scaling)")
     parser.add_argument("--iterations", type=int, default=300)
     parser.add_argument("--p-init", type=float, default=0.5)
     parser.add_argument("--fitness", choices=["loss", "accuracy"], default="loss")
@@ -61,8 +64,21 @@ def main():
     parser.add_argument("--bias-lr", type=float, default=None,
                         help="separate learning rate for the continuous bias "
                              "coordinates (default: same as --lr)")
+    parser.add_argument("--group", type=int, default=0,
+                        help="Bonsai-style group-scale size: contiguous chunks "
+                             "of this many incoming weights per output row each "
+                             "get a learned positive scale (0 = off). When on, "
+                             "the static --scale mode is disabled in the forward "
+                             "and every group starts at its value instead")
+    parser.add_argument("--scale-lr", type=float, default=None,
+                        help="separate learning rate for the log-space group-scale "
+                             "coordinates (default: same as --lr)")
+    parser.add_argument("--scale-sigma", type=float, default=None,
+                        help="Gaussian perturbation scale for the log-space group "
+                             "scales (default: same as --sigma); 0 freezes the "
+                             "scales at their init values")
     parser.add_argument("--adam", action="store_true",
-                        help="preprocess population-summed gradients with a "
+                        help="preprocess population-mean gradients with a "
                              "per-coordinate Adam rule (default: raw update)")
     parser.add_argument("--grad-chunk", type=int, default=0,
                         help="chunk the population reduction into this many rows "
@@ -113,12 +129,16 @@ def main():
     hidden_units, shapes = make_shapes(args.hidden, args.layers)
     num_bits = mlp.num_bits(hidden_units=hidden_units)
     num_bias = mlp.num_bias(hidden_units=hidden_units)
+    num_scale = mlp.num_scale(shapes, args.group) if args.group > 0 else 0
     fitness_fn = make_fitness(args, x_fit, y_fit, shapes)
     es = BES(num_bits, args.population, p_init=args.p_init,
              table_rows=args.table_rows if args.table_rows > 0 else None,
              antithetic=args.antithetic, seed=args.seed,
              num_bias=num_bias, sigma=args.sigma, shaping=args.shaping,
-             bias_lr=args.bias_lr, adam=args.adam, natural=args.natural)
+             bias_lr=args.bias_lr, adam=args.adam, natural=args.natural,
+             num_scale=num_scale,
+             scale_init=None if num_scale == 0 else mlp.init_scales(shapes, args.group, args.scale),
+             scale_lr=args.scale_lr, scale_sigma=args.scale_sigma)
 
     layer_sizes = [int(i * o) for i, o in shapes]
     assert sum(layer_sizes) == num_bits

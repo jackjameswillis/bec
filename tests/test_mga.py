@@ -133,7 +133,7 @@ def main():
     np.testing.assert_array_equal(mga.bias.numpy(), before_bias)
 
     # 3. seeded runs are reproducible; different seeds diverge
-    def count_ones(bits, bias):
+    def count_ones(bits, bias, scales=None):
         return tf.reduce_sum(tf.cast(bits, tf.float32), axis=1)
 
     def seeded_population(seed):

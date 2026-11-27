@@ -16,7 +16,7 @@ Every iteration:
    degenerates to a fully random matching; ``deme_size == 2`` is equivalent to
    the adjacent-pair matching that greedy produces (both special-cased,
    vectorised). The population must be even (perfect matching).
-2. **Evaluation** — ``fitness_fn(population, bias)`` scores the whole
+2. **Evaluation** — ``fitness_fn(population, bias, scales=None)`` scores the whole
    population (bulk BNN fitness in ``bes/fitness.py``: one shared random batch
    per call, the mgab ``score_mode='batch'`` protocol).
 3. **Winner/loser** — per pair the higher fitness wins (``>=``; tie-break: the
@@ -134,7 +134,7 @@ class MicrobialGA:
         return self.pairs
 
     def evaluate(self, fitness_fn):
-        self.fitness = fitness_fn(self.population, self.bias)
+        self.fitness = fitness_fn(self.population, self.bias, None)
 
     def tournaments(self):
         """Apply winner/loser crossover + mutation for the last ``pair()``/``evaluate()``.

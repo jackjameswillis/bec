@@ -7,7 +7,7 @@ expected fitness under the Bernoulli(theta) distribution, and checks:
    derivative of the exact expected fitness (population-summed analytic
    gradient == P * grad E[f]);
 2. ``BES.update`` on a constructed finite population matches the
-   population-summed estimator including the mean-fitness baseline and lr.
+   population-mean estimator including the mean-fitness baseline and lr.
 """
 
 import itertools
@@ -87,7 +87,7 @@ def main():
     lr = 0.01
     es.update(lr)
     delta_tf = es.theta.numpy() - before
-    delta_ref = lr * ((fs - fs.mean())[:, None] * (xs - s)).sum(axis=0)
+    delta_ref = lr * ((fs - fs.mean())[:, None] * (xs - s)).sum(axis=0) / pop_size
     np.testing.assert_allclose(delta_tf, delta_ref, rtol=1e-5, atol=1e-7)
 
     # 2b. continuous bias: Gaussian location-family REINFORCE step
@@ -99,8 +99,40 @@ def main():
     before_b = es_b.theta_bias.numpy().copy()
     es_b.update(lr)
     delta_b = es_b.theta_bias.numpy() - before_b
-    delta_b_ref = lr * ((fs - fs.mean())[:, None] * (es_b.bias.numpy() - np.zeros_like(es_b.bias.numpy())) / (0.25 ** 2)).sum(axis=0)
+    delta_b_ref = lr * ((fs - fs.mean())[:, None] * (es_b.bias.numpy() - np.zeros_like(es_b.bias.numpy())) / (0.25 ** 2)).sum(axis=0) / pop_size
     np.testing.assert_allclose(delta_b, delta_b_ref, rtol=1e-5, atol=1e-7)
+
+    # 2c. log-space group scales: same Gaussian location-family step with
+    # their own sigma and lr; frozen when scale_sigma = 0
+    theta_s0 = np.array([0.1, -0.2, 0.05], dtype="float32")
+    es_s = BES(num_bits, pop_size, p_init=0.5, seed=0, num_scale=3,
+               scale_init=theta_s0, scale_lr=lr * 10, scale_sigma=0.5)
+    es_s.population = tf.convert_to_tensor(all_bits[:pop_size], dtype=tf.bool)
+    es_s.fitness = tf.convert_to_tensor(fs.astype("float32"))
+    es_s.scale = tf.convert_to_tensor(
+        np.random.default_rng(13).normal(size=(pop_size, 3)).astype("float32"),
+        tf.float32)
+    es_s.theta_scale.assign(theta_s0)
+    before_s = es_s.theta_scale.numpy().copy()
+    np.testing.assert_allclose(es_s.mode_scale().numpy(), np.exp(theta_s0), rtol=1e-6)
+    es_s.update(lr)
+    delta_s = es_s.theta_scale.numpy() - before_s
+    step_ref = lr * 10
+    delta_s_ref = step_ref * (
+        (fs - fs.mean())[:, None]
+        * (es_s.scale.numpy() - theta_s0) / (0.5 ** 2)).sum(axis=0) / pop_size
+    np.testing.assert_allclose(delta_s, delta_s_ref, rtol=1e-5, atol=1e-7)
+
+    es_f = BES(num_bits, pop_size, p_init=0.5, seed=0, num_scale=3,
+               scale_init=theta_s0, scale_sigma=0.0)
+    es_f.population = tf.convert_to_tensor(all_bits[:pop_size], dtype=tf.bool)
+    es_f.fitness = tf.convert_to_tensor(fs.astype("float32"))
+    es_f.sample()
+    np.testing.assert_allclose(
+        es_f.scale.numpy(), np.broadcast_to(theta_s0, (pop_size, 3)), rtol=1e-6)
+    before_f = es_f.theta_scale.numpy().copy()
+    es_f.update(lr)
+    np.testing.assert_allclose(es_f.theta_scale.numpy(), before_f, rtol=1e-7)
 
     print("exact REINFORCE gradient OK")
 

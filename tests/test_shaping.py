@@ -109,9 +109,9 @@ def main():
         es.update(lr)
         u_ref = np.asarray(ref, np.float64)
         delta_w_ref = lr * (u_ref[:, None] * (
-            es.population.numpy().astype(np.float64) - s)).sum(axis=0)
+            es.population.numpy().astype(np.float64) - s)).sum(axis=0) / POP
         delta_b_ref = lr * (u_ref[:, None] * (
-            bias_draw - 0.0) / 0.25 ** 2).sum(axis=0)
+            bias_draw - 0.0) / 0.25 ** 2).sum(axis=0) / POP
         np.testing.assert_allclose(es.theta.numpy() - before_w, delta_w_ref,
                                    rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(es.theta_bias.numpy() - before_b, delta_b_ref,
@@ -127,11 +127,12 @@ def main():
     before_w, before_b = es.theta.numpy().copy(), es.theta_bias.numpy().copy()
     es.update(0.05)
     u_ref = np.asarray(fitness - fitness.mean(), np.float64)
-    delta_b_ref = 0.5 * (u_ref[:, None] * (bias_draw - 0.0) / 0.25 ** 2).sum(axis=0)
+    delta_b_ref = 0.5 * (u_ref[:, None] * (
+        bias_draw - 0.0) / 0.25 ** 2).sum(axis=0) / POP
     np.testing.assert_allclose(es.theta_bias.numpy() - before_b, delta_b_ref,
                                rtol=1e-5, atol=1e-6)
     delta_w_ref = 0.05 * (u_ref[:, None] * (
-        es.population.numpy().astype(np.float64) - 0.5)).sum(axis=0)
+        es.population.numpy().astype(np.float64) - 0.5)).sum(axis=0) / POP
     np.testing.assert_allclose(es.theta.numpy() - before_w, delta_w_ref,
                                rtol=1e-5, atol=1e-6)
 
@@ -150,7 +151,7 @@ def main():
         s_ref = 1.0 / (1.0 + np.exp(-theta_ref))
         u_ref = np.asarray(fitness - fitness.mean(), np.float64)
         g = (u_ref[:, None] * (
-            es.population.numpy().astype(np.float64) - s_ref)).sum(axis=0)
+            es.population.numpy().astype(np.float64) - s_ref)).sum(axis=0) / POP
         m = b1 * m + (1.0 - b1) * g
         v = b2 * v + (1.0 - b2) * g ** 2
         theta_ref += lr * (m / (1.0 - b1 ** t)) / (
@@ -190,7 +191,7 @@ def main():
     es.update(0.05)
     u_ref = np.asarray(fitness - fitness.mean(), np.float64)
     nat_ref = 0.05 * (u_ref[:, None] * (
-        es.population.numpy().astype(np.float64) - 0.5)).sum(axis=0) / 0.25
+        es.population.numpy().astype(np.float64) - 0.5)).sum(axis=0) / 0.25 / POP
     np.testing.assert_allclose(es.theta.numpy(), nat_ref, rtol=1e-5, atol=1e-6)
 
     # unknown shaping is rejected

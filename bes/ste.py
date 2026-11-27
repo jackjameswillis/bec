@@ -4,7 +4,8 @@
 Architecture follows the original code (not its stale docstring): 784 -> 64
 hidden -> 10 with 1-bit weights by default (``hidden_units``/``hidden_layers``
 are configurable). ``QuantDense`` layers use ``ste_sign``
-kernel quantizers and the ``weight_clip`` constraint; by default the first
+kernel quantizers and, by default, the ``weight_clip`` constraint (pass
+``weight_clip=False``, ``run_ste.py --no-weight-clip``, to skip it); by default the first
 layer's ``ste_sign`` input quantizer sign-binarises the (normalised,
 full-precision float) pixels exactly as in the original script — pass
 ``input_quant=False`` (``run_ste.py --no-input-quant``) to feed the first
@@ -54,9 +55,11 @@ class Bias(tf.keras.layers.Layer):
 
 
 def build_model(learning_rate=1e-3, use_bias=False, hidden_units=HIDDEN_UNITS,
-                hidden_layers=1, scale="none", optimizer="sgd", input_quant=True):
+                hidden_layers=1, scale="none", optimizer="sgd", input_quant=True,
+                weight_clip=True):
     c_in = mlp._scale(INPUT_DIM, scale)
     c_h = mlp._scale(hidden_units, scale)
+    constraint = "weight_clip" if weight_clip else None
     layers = [Input(shape=(INPUT_DIM,))]
     for i in range(hidden_layers):
         layers.append(
@@ -67,7 +70,7 @@ def build_model(learning_rate=1e-3, use_bias=False, hidden_units=HIDDEN_UNITS,
                 # the full-precision (scaled) relu activations
                 input_quantizer=INPUT_QUANTIZER if i == 0 and input_quant else None,
                 kernel_quantizer=KERNEL_QUANTIZER,
-                kernel_constraint="weight_clip",
+                kernel_constraint=constraint,
                 activation=None if use_bias else "relu",
                 use_bias=False,
             )
@@ -83,7 +86,7 @@ def build_model(learning_rate=1e-3, use_bias=False, hidden_units=HIDDEN_UNITS,
         QuantDense(
             NUM_CLASSES,
             kernel_quantizer=KERNEL_QUANTIZER,
-            kernel_constraint="weight_clip",
+            kernel_constraint=constraint,
             use_bias=False,
         )
     )

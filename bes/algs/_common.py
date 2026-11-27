@@ -112,7 +112,7 @@ def packed_diagnostics(probs, theta, f, extra=None, layer_sizes=None):
 
 
 def adam_step(param, grad, m, v, t, beta1, beta2, eps, lr):
-    """One bias-corrected Adam step on a population-summed gradient."""
+    """One bias-corrected Adam step on a population-mean gradient."""
     m.assign(beta1 * m + (1.0 - beta1) * grad)
     v.assign(beta2 * v + (1.0 - beta2) * grad ** 2)
     m_hat = m / (1.0 - beta1 ** t)

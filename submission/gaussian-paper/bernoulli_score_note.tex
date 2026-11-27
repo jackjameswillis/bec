@@ -1,0 +1,818 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\erfc}{\operatorname{erfc}}
+\newcommand{\sign}{\operatorname{sign}}
+\newcommand{\Bern}{\operatorname{Bern}}
+
+\title{The Bernoulli Score for Sign-Quantized Gaussian Evolution Strategies\\[0.3em]
+\large A Tutorial}
+\author{Technical note}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This tutorial explains two ways to train a binary neural network with random
+search: the Bernoulli evolutionary strategy (BES), and the Gaussian
+evolutionary strategy (GES) whose continuous latent parameters are sign
+quantized before every fitness evaluation.  The main question is what happens
+when GES uses the \emph{exact Bernoulli score} instead of the latent Gaussian
+score.  We derive both estimators from scratch, show that the exact score is
+the conditional expectation of the latent score given the sampled bits, and
+compare the resulting algorithm with BES.  The short answer is that
+exact-score GES becomes a \emph{probit-link BES}: it optimises the same
+expected fitness over the same family of independent Bernoulli policies, but
+the parameterisation, sampling mechanics, and effective step sizes differ.  A
+GES natural-gradient variant would match natural-gradient BES in probability
+space; the plain exact-score GES does not.  The tutorial includes worked
+examples, pseudocode, implementation notes, and a matched-budget experiment.
+\end{abstract}
+
+\tableofcontents
+
+\section{Why this document?}
+
+A binary neural network stores its weights as signs,
+\(w_j\in\{-1,+1\}\).  Training it is awkward because the loss is a step
+function of the continuous parameters used by gradient-based methods.  One
+approach is to ignore gradients and use evolutionary strategies (ES): maintain
+a probability distribution over binary weight vectors, sample networks, score
+them, and move the distribution toward the better samples.
+
+There are two closely related ES variants in this project:
+\begin{itemize}
+  \item \textbf{BES} puts a Bernoulli distribution directly on every weight
+        bit.  It samples bits, evaluates them, and applies the REINFORCE
+        gradient.
+  \item \textbf{GES} keeps a continuous latent parameter \(\theta\), perturbs
+        it with Gaussian noise, and sign-quantizes the perturbed parameters
+        before evaluation.  It was originally introduced with the Gaussian
+        latent score \(\varepsilon/\sigma\).
+\end{itemize}
+Recently GES gained an option to use the \emph{exact score of the induced
+Bernoulli policy} instead.  This tutorial answers the natural questions:
+What is that score?  Why is it different from \(\varepsilon/\sigma\)?  Is it
+just BES with extra steps?  What happens to convergence and natural gradient?
+
+We assume only introductory probability (random variables, expectation,
+variance, independence) and basic linear algebra.  No prior reinforcement
+learning or evolutionary computation is needed.
+
+\section{The probabilistic set-up}
+
+\subsection{Binary weight vectors}
+
+Let \(D\) be the number of weight bits.  A binary network is a vector
+\(b\in\{0,1\}^{D}\); the actual weight signs are \(z_j=2b_j-1\in\{-1,+1\}\).
+The fitness \(f(b)\) is a scalar we want to maximise.  For a loss-based
+fitness we simply use \(f(b)=-\text{loss}(b)\), so every algorithm in this
+document maximises.
+
+\subsection{Bernoulli policies}
+
+A Bernoulli random variable with rate \(p\in(0,1)\) satisfies
+\begin{equation}
+  \Prob(b=1)=p,\qquad \Prob(b=0)=1-p.
+\end{equation}
+Its mean and variance are
+\begin{equation}
+  \E[b]=p,\qquad \operatorname{Var}(b)=p(1-p).
+\end{equation}
+A product Bernoulli policy chooses each coordinate independently:
+\begin{equation}
+  \Prob(b\mid p)=\prod_{j=1}^{D}p_j^{b_j}(1-p_j)^{1-b_j}.
+  \label{eq:product-bernoulli}
+\end{equation}
+The expected fitness of this policy is
+\begin{equation}
+  G(p)=\E_{b\sim\prod_j\Bern(p_j)}[f(b)].
+  \label{eq:G}
+\end{equation}
+Both BES and GES ultimately search over vectors \(p\in(0,1)^D\).  They differ
+in how \(p\) is parameterised and how the gradient is estimated.
+
+\subsection{The Gaussian CDF and PDF}
+
+Let \(\Phi\) and \(\phi\) be the standard normal CDF and density:
+\begin{equation}
+  \phi(a)=\frac{1}{\sqrt{2\pi}}e^{-a^2/2},\qquad
+  \Phi(a)=\int_{-\infty}^{a}\phi(t)\,dt.
+\end{equation}
+We will use two facts repeatedly:
+\begin{equation}
+  \Phi(-a)=1-\Phi(a),\qquad \phi(-a)=\phi(a).
+\end{equation}
+The derivative of \(\Phi\) is \(\phi\).  The \emph{probit} function is the
+inverse \(\Phi^{-1}\).
+
+\section{The score-function idea}
+
+\subsection{What is a score?}
+
+Suppose a random variable \(B\) is drawn from a distribution that depends on a
+parameter \(\theta\), and we want to maximise
+\begin{equation}
+  J(\theta)=\E_{B\sim p_\theta}[f(B)].
+\end{equation}
+Under mild regularity conditions,
+\begin{equation}
+  \nabla_\theta J(\theta)
+  = \E_{B\sim p_\theta}\!\left[f(B)\,
+    \nabla_\theta\log p_\theta(B)\right].
+  \label{eq:reinforce}
+\end{equation}
+The vector \(\nabla_\theta\log p_\theta(B)\) is called the \emph{score} of the
+sample.  Equation~\eqref{eq:reinforce} is the REINFORCE identity
+\cite{williams1992}: if we can sample \(B\) and compute the score, we can
+estimate the gradient of an expectation without differentiating \(f\).
+
+This is exactly what we need because \(f\) depends on discrete bits.  The score
+lives on the probability distribution, not on the network, so the
+discontinuity of the sign or of the loss is not a problem.
+
+\paragraph{A baseline.}
+For any constant \(c\) that does not depend on the sample,
+\begin{equation}
+  \E[(f(B)-c)\nabla\log p_\theta(B)]
+  = \nabla J(\theta)
+\end{equation}
+because \(\E[\nabla\log p_\theta(B)]=0\).  Subtracting a baseline, such as the
+population mean fitness, reduces variance without changing the expectation.
+This is the standard ``advantage'' in policy-gradient methods.
+
+\subsection{One Bernoulli bit}
+
+For a single bit with rate \(p\),
+\begin{equation}
+  \log\Prob(b\mid p)
+  = b\log p+(1-b)\log(1-p).
+\end{equation}
+Differentiating with respect to \(p\) gives
+\begin{equation}
+  \frac{\partial}{\partial p}\log\Prob(b\mid p)
+  = \frac{b-p}{p(1-p)}.
+  \label{eq:bernoulli-score-p}
+\end{equation}
+If instead we use the logit parameter
+\begin{equation}
+  \eta=\log\frac{p}{1-p},\qquad p=\operatorname{sigmoid}(\eta),
+\end{equation}
+then \(dp/d\eta=p(1-p)\), so
+\begin{equation}
+  \frac{\partial}{\partial\eta}\log\Prob(b\mid\eta)
+  = b-p.
+  \label{eq:bernoulli-score-logit}
+\end{equation}
+The score looks simpler in logit coordinates.  This is not an accident: the
+parameterisation determines how large a step in \(\eta\) corresponds to a given
+change in the probability \(p\).
+
+\section{The Bernoulli evolutionary strategy (BES)}
+
+\subsection{Algorithm}
+
+BES parameterises the bit probabilities with logits:
+\begin{equation}
+  p_j=\operatorname{sigmoid}(\eta_j).
+\end{equation}
+At every generation it:
+\begin{enumerate}
+  \item samples a population \(b_i\sim\prod_j\Bern(p_j)\),
+        \(i=1,\dots,P\);
+  \item evaluates \(f_i=f(b_i)\);
+  \item forms utilities \(u_i=f_i-\frac1P\sum_k f_k\) (or a shaped variant);
+  \item updates
+        \begin{equation}
+          \eta \leftarrow \eta+\frac{\eta_{\mathrm{lr}}}{P}
+          \sum_{i=1}^{P}u_i(b_i-p).
+          \label{eq:bes-update}
+        \end{equation}
+\end{enumerate}
+This is the population-mean form of REINFORCE with a mean-fitness baseline.
+The score in \eqref{eq:bes-update} is the logit score \(b-p\) from
+\eqref{eq:bernoulli-score-logit}; no Jacobian for \(p\) is needed because we
+are differentiating with respect to \(\eta\).
+
+\paragraph{Why divide by \(P\)?}
+The update is an average over individuals, so increasing the population does
+not automatically blow up the step size.  The learning rate \(\eta_{\mathrm{lr}}\)
+is therefore in ``population-mean gradient'' units.
+
+\paragraph{Fitness shaping.}
+Replacing \(u_i\) by a nonlinear function of the whole population (rank or
+standardisation) can stabilise training, but it is no longer an unbiased
+REINFORCE baseline.  The expectation is then biased.  This is a practical
+trade-off, not a mathematical identity.
+
+\subsection{Is default BES a natural-gradient method?}
+
+No.  The raw update \eqref{eq:bes-update} is the vanilla score-function
+gradient in logit coordinates.  The Fisher information of a Bernoulli in logit
+coordinates is
+\begin{equation}
+  F_j=p_j(1-p_j).
+\end{equation}
+The natural gradient is \(F^{-1}\) times the ordinary gradient, so the
+natural-gradient BES update is
+\begin{equation}
+  \eta \leftarrow \eta+\frac{\eta_{\mathrm{lr}}}{P}
+  \sum_i u_i\frac{b_i-p}{p(1-p)+\epsilon_{\mathrm{damp}}},
+  \label{eq:bes-natural}
+\end{equation}
+where \(\epsilon_{\mathrm{damp}}\ge0\) is optional damping.  In the code this
+is the \texttt{natural=True} option.  The default BES is therefore
+REINFORCE, not natural gradient; \texttt{natural=True} makes it natural
+gradient in logit coordinates.
+
+The intuition is that \(F_j\) is small when a bit is confident
+(\(p_j\) close to 0 or 1).  Dividing by a small Fisher takes a larger step in
+logit space, which keeps confident-but-wrong bits mobile.  Damping prevents
+the step from exploding in the tails.
+
+\section{The Gaussian evolutionary strategy (GES)}
+
+\subsection{Latent parameters and sign quantization}
+
+GES keeps a continuous latent vector \(\theta\in\mathbb{R}^{D}\).  At each
+generation it draws
+\begin{equation}
+  \varepsilon_i\sim\mathcal{N}(0,I_D),\qquad
+  x_i=\theta+\sigma\varepsilon_i,\qquad
+  b_i=\sign(x_i),
+\end{equation}
+where \(\sigma>0\) is a fixed perturbation scale.  The individual \(b_i\) is a
+valid binary network, so the same fitness black box can be used.  The
+continuous latent is never fed to the network; only its sign is.
+
+The sampling distribution of the bits follows from the Gaussian CDF:
+\begin{equation}
+  p_j=\Prob(x_j>0)
+  =\Prob(\theta_j+\sigma\varepsilon_j>0)
+  =\Phi\!\left(\frac{\theta_j}{\sigma}\right)
+  =\Phi(a_j),
+  \qquad a_j=\frac{\theta_j}{\sigma}.
+  \label{eq:probit}
+\end{equation}
+Because the coordinates of \(\varepsilon\) are independent, the bits are
+independent.  Therefore GES induces exactly the product Bernoulli policy
+\eqref{eq:product-bernoulli}, with a \emph{probit link} \(p=\Phi(\theta/\sigma)\)
+instead of BES's logit link \(p=\operatorname{sigmoid}(\eta)\).
+
+\subsection{The latent Gaussian score}
+
+The original GES update uses the score of the Gaussian latent:
+\begin{equation}
+  \nabla_\theta\log\mathcal{N}(\theta+\sigma\varepsilon;\theta,\sigma^2I)
+  = \frac{\varepsilon}{\sigma}.
+\end{equation}
+With utilities \(u_i\),
+\begin{equation}
+  \theta \leftarrow \theta+\frac{\eta_{\mathrm{lr}}}{P}
+  \sum_i u_i\frac{\varepsilon_i}{\sigma}.
+  \label{eq:ges-latent}
+\end{equation}
+This is unbiased for \(\nabla_\theta J(\theta)\), where
+\begin{equation}
+  J(\theta)=\E_{\varepsilon}[f(\sign(\theta+\sigma\varepsilon))].
+\end{equation}
+The derivative is applied to the Gaussian density, not to the sign map.  A
+pathwise derivative of the sign would be zero almost everywhere (or a Dirac
+mass at the boundary), which is not what the score-function method uses.
+
+\section{Why the latent score has extra noise}
+
+Once the bits \(b=\sign(\theta+\sigma\varepsilon)\) are known, the fitness
+\(f(b)\) is fixed.  The latent perturbation \(\varepsilon\) can still vary
+inside the same orthant without changing any bit.  That within-orthant
+variation changes \(\varepsilon/\sigma\) but cannot change \(f(b)\), so it is
+pure estimator noise.
+
+To remove it, condition on \(b\).  Given \(b_j\), the noise \(\varepsilon_j\)
+is a \emph{truncated standard normal}:
+\begin{itemize}
+  \item if \(b_j=1\), then \(\varepsilon_j>-a_j\);
+  \item if \(b_j=0\), then \(\varepsilon_j<-a_j\).
+\end{itemize}
+The conditional means are
+\begin{align}
+  \E[\varepsilon_j\mid b_j=1]
+  &= \frac{\int_{-a_j}^{\infty}t\,\phi(t)\,dt}{\Phi(a_j)}
+   = \frac{\phi(a_j)}{\Phi(a_j)}
+   = \frac{\phi(a_j)}{p_j},
+  \label{eq:trunc-plus}\\
+  \E[\varepsilon_j\mid b_j=0]
+  &= \frac{\int_{-\infty}^{-a_j}t\,\phi(t)\,dt}{\Phi(-a_j)}
+   = -\frac{\phi(a_j)}{1-\Phi(a_j)}
+   = -\frac{\phi(a_j)}{1-p_j}.
+  \label{eq:trunc-minus}
+\end{align}
+The integrals use \(\phi'(t)=-t\phi(t)\), so
+\(\int t\phi(t)\,dt=-\phi(t)\).  Combining the two cases,
+\begin{equation}
+  \E[\varepsilon_j\mid b_j]
+  = \frac{(b_j-p_j)\phi(a_j)}{p_j(1-p_j)}.
+  \label{eq:conditional-mean}
+\end{equation}
+Check the two cases:
+\(b_j=1\) gives \(\phi/p_j\), and \(b_j=0\) gives \(-\phi/(1-p_j)\).
+
+\section{The exact Bernoulli score for GES}
+
+\subsection{Derivation}
+
+The induced policy is the product Bernoulli \eqref{eq:product-bernoulli} with
+\(p_j=\Phi(\theta_j/\sigma)\).  Its log-likelihood for one bit is
+\begin{equation}
+  \log\Prob(b_j\mid\theta_j)
+  = b_j\log p_j+(1-b_j)\log(1-p_j).
+\end{equation}
+Using \(dp_j/d\theta_j=\phi(a_j)/\sigma\), we get
+\begin{align}
+  \frac{\partial}{\partial\theta_j}\log\Prob(b_j\mid\theta_j)
+  &= \frac{b_j-p_j}{p_j(1-p_j)}\frac{\phi(a_j)}{\sigma} \notag\\
+  &= (b_j-p_j)\frac{\phi(a_j)}{\sigma p_j(1-p_j)}.
+  \label{eq:exact-score}
+\end{align}
+The exact-score GES update is therefore
+\begin{equation}
+  \theta \leftarrow \theta+\frac{\eta_{\mathrm{lr}}}{P}
+  \sum_i u_i\,(b_i-p)\odot c,
+  \qquad
+  c_j=\frac{\phi(a_j)}{\sigma p_j(1-p_j)}.
+  \label{eq:ges-bit}
+\end{equation}
+
+\subsection{It is a conditional expectation of the latent score}
+
+Compare \eqref{eq:exact-score} with \eqref{eq:conditional-mean}:
+\begin{equation}
+  \frac{1}{\sigma}\E[\varepsilon_j\mid b_j]
+  = (b_j-p_j)\frac{\phi(a_j)}{\sigma p_j(1-p_j)}.
+\end{equation}
+Thus, for the population,
+\begin{equation}
+  \E\!\left[\frac1P\sum_i u_i\frac{\varepsilon_i}{\sigma}
+    \;\middle|\;b\right]
+  = \frac1P\sum_i u_i(b_i-p)\odot c.
+\end{equation}
+In words: \textbf{the exact bit score is the conditional expectation of the
+latent Gaussian score given the sampled bits}.  In Monte Carlo terminology it
+is a Rao--Blackwellization of the latent estimator: averaging over the
+irrelevant within-orthant noise cannot increase variance.  It does not change
+the expectation, so both updates are unbiased for the same objective (for a
+fixed non-shaped utility).
+
+\subsection{Variance}
+
+Ignoring the common utility factor, the latent score has variance
+\begin{equation}
+  \operatorname{Var}\!\left(\frac{\varepsilon_j}{\sigma}\right)
+  = \frac{1}{\sigma^2}.
+\end{equation}
+The exact bit score has variance
+\begin{equation}
+  \operatorname{Var}(s_j)
+  = \frac{\phi(a_j)^2}{\sigma^2p_j(1-p_j)}.
+  \label{eq:score-variance}
+\end{equation}
+The maximum over \(p_j\) is at \(p_j=1/2\), where
+\begin{equation}
+  \frac{\phi(0)^2}{1/4}
+  = \frac{1/(2\pi)}{1/4}
+  = \frac{2}{\pi}\approx0.637.
+\end{equation}
+So, per coordinate, the exact-score variance is at most
+\(2/(\pi\sigma^2)\), compared with \(1/\sigma^2\) for the latent score.  In
+the committed tails \(p_j\to0\) or \(p_j\to1\), the exact-score variance goes
+to zero, while the latent variance stays \(1/\sigma^2\).
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Numerical comparison of the per-coordinate score variance
+  (with \(\sigma=1\)).  The exact score is never higher-variance than the
+  latent score in this table; in committed tails it is much lower.  The
+  exact score can nevertheless have rare large values, because its magnitude
+  grows as flips become rare.}
+  \begin{tabular}{rrrr}
+    \toprule
+    Bit rate \(p\) & \(a=\Phi^{-1}(p)\) & Latent variance & Exact variance \\
+    \midrule
+    0.50 & 0.000 & 1.000 & 0.637 \\
+    0.90 & 1.282 & 1.000 & 0.342 \\
+    0.99 & 2.326 & 1.000 & 0.072 \\
+    0.999 & 3.090 & 1.000 & 0.011 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Computing the exact score safely}
+
+\subsection{The numerical problem}
+
+A direct implementation might compute
+\begin{equation}
+  p=\Phi(a),\qquad c=\frac{\phi(a)}{p(1-p)}.
+\end{equation}
+For large positive \(a\), \(p\) rounds to \(1\) in floating point, so
+\(1-p\) becomes zero and \(c\) becomes \(0/0\).  The true probability
+\(1-p\) is tiny but not zero.  We need a representation that keeps the small
+tail.
+
+\subsection{Two stable tails}
+
+Define
+\begin{equation}
+  p_{1,j} = \tfrac12\erfc\!\left(-\frac{a_j}{\sqrt2}\right),
+  \qquad
+  p_{0,j} = \tfrac12\erfc\!\left(\frac{a_j}{\sqrt2}\right).
+\end{equation}
+These are the probabilities of bit \(1\) and bit \(0\), computed from
+\(\erfc\) so that the small tail is not lost to cancellation.  Then
+\begin{equation}
+  c_j=\frac{\phi(a_j)}{p_{1,j}p_{0,j}}.
+\end{equation}
+When the product underflows, use the leading asymptotic
+\begin{equation}
+  c_j\simeq|a_j|\qquad\text{(large \(|a_j|\))}.
+\end{equation}
+This follows from the Mills-ratio approximation
+\(1-\Phi(a)\approx\phi(a)/a\) for large \(a\).
+
+\subsection{Population sums}
+
+Let
+\begin{equation}
+  S_{+}=\sum_{i:\,b_{ij}=1}u_i,
+  \qquad
+  S_{-}=\sum_{i:\,b_{ij}=0}u_i.
+\end{equation}
+Then
+\begin{equation}
+  \sum_i u_i(b_{ij}-p_j)
+  = (1-p_j)S_{+}-p_jS_{-}
+  = p_{0,j}S_{+}-p_{1,j}S_{-}.
+\end{equation}
+So the update can be written without ever forming a per-sample score matrix:
+\begin{equation}
+  \hat g_j^{\mathrm{bit}}
+  = \frac{c_j}{\sigma}\left(p_{0,j}S_{+}-p_{1,j}S_{-}\right).
+  \label{eq:stable}
+\end{equation}
+This is the form used in the implementation.  It is especially convenient when
+the population is large: the bits are reduced in row chunks, and no full
+\((P,D)\) floating-point copy is needed.
+
+\subsection{A one-bit worked example}
+
+Take \(p=0.9\), so \(a=\Phi^{-1}(0.9)=1.2816\).  Then
+\begin{equation}
+  \phi(a)=0.1754,\qquad p_1=0.9,\qquad p_0=0.1,
+\end{equation}
+and
+\begin{equation}
+  c=\frac{0.1754}{0.09}=1.949.
+\end{equation}
+If the sampled bit is \(1\), the score is
+\begin{equation}
+  (1-0.9)c=0.1949;
+\end{equation}
+if the bit is \(0\), the score is
+\begin{equation}
+  (0-0.9)c=-1.754.
+\end{equation}
+The second case is rare (10\% of samples) but carries a much larger update.
+That is the tail behaviour of the exact score: the signal is concentrated on
+the rare flips.  The latent score, by contrast, has magnitude around one
+regardless of whether the bit flips.
+
+\section{GES with the Bernoulli score versus BES}
+
+\subsection{Same policy family}
+
+The two policies are
+\begin{equation}
+  p_j^{\mathrm{BES}}=\operatorname{sigmoid}(\eta_j),
+  \qquad
+  p_j^{\mathrm{GES}}=\Phi(\theta_j/\sigma).
+\end{equation}
+Both are products of independent Bernoullis.  In the unconstrained case, any
+probability vector \(p\) can be represented by either:
+\begin{equation}
+  \eta_j=\operatorname{logit}(p_j),
+  \qquad
+  \theta_j=\sigma\Phi^{-1}(p_j).
+\end{equation}
+Therefore the two searches optimise the \emph{same} function \(G(p)\) over the
+same family of policies.  With the exact score, GES is best described as a
+\emph{probit-link BES}; the choice of link and the sampling mechanism are the
+remaining differences.
+
+\subsection{Effective step sizes}
+
+Let us compare the expected update in probability space for one coordinate.
+For BES,
+\begin{equation}
+  \Delta p_j^{\mathrm{BES}}
+  = \eta_{\mathrm{lr}}u(b_j-p_j)p_j(1-p_j),
+\end{equation}
+because \(dp/d\eta=p(1-p)\).  For exact-score GES, using
+\(dp/d\theta=\phi(a)/\sigma\),
+\begin{equation}
+  \Delta p_j^{\mathrm{GES}}
+  = \eta_{\mathrm{lr}}u(b_j-p_j)
+    \frac{\phi(a_j)^2}{\sigma^2p_j(1-p_j)}.
+  \label{eq:pstep}
+\end{equation}
+At equal learning rate, the ratio is
+\begin{equation}
+  \frac{\Delta p^{\mathrm{GES}}}{\Delta p^{\mathrm{BES}}}
+  = \left(\frac{\phi(a_j)}{\sigma p_j(1-p_j)}\right)^2.
+\end{equation}
+At \(p=0.5\), \(\sigma=1\), the GES factor is
+\(2/\pi\approx0.637\), versus \(0.25\) for BES; GES moves about
+\(2.5\times\) faster.  In the committed tails the ratio grows like
+\(a_j^2\).  So exact-score GES and BES do not have the same convergence speed
+at a shared learning rate, even though their expected gradient directions are
+the same in policy space.
+
+\subsection{Natural gradient}
+
+The natural gradient is invariant to smooth reparameterisation.  In
+probability space, the natural update is proportional to
+\begin{equation}
+  \Delta p_j=\eta_{\mathrm{lr}}u(b_j-p_j)
+\end{equation}
+for both algorithms, up to damping and learning-rate conventions.  BES has a
+\texttt{natural} option in the code; the GES analogue would divide by the
+probit Fisher information
+\begin{equation}
+  F_{jj}=\frac{\phi(a_j)^2}{\sigma^2p_j(1-p_j)}.
+\end{equation}
+Thus:
+\begin{itemize}
+  \item \textbf{Default BES} is vanilla REINFORCE, not natural gradient.
+  \item \textbf{BES with \texttt{natural=True}} is the natural gradient in
+        logit coordinates.
+  \item \textbf{GES with \texttt{score="bernoulli"}} is vanilla REINFORCE in
+        probit coordinates, \emph{not} the natural gradient.
+  \item \textbf{A hypothetical natural GES} would match natural BES in
+        probability space, up to damping.
+\end{itemize}
+
+\subsection{Other differences}
+
+\begin{itemize}
+  \item \textbf{Sampler.} BES samples \(b_j=1\) by thresholding a uniform
+        random variable at \(p_j\).  GES samples a Gaussian latent and
+        thresholds at zero.  At fixed \(p\), the bit law is the same, but the
+        random number streams differ.
+  \item \textbf{Antithetic pairs.} BES can pair \(u\) with \(1-u\); at
+        \(p=0.5\) this gives complementary bits.  GES pairs
+        \(\varepsilon\) with \(-\varepsilon\); the resulting bits are not
+        complementary unless \(\theta=0\).
+  \item \textbf{Scale and clipping.} GES has the ratio \(\theta/\sigma\) and
+        an optional \(\theta\) clip.  Clipping \(\theta\) to \([-1,1]\) with
+        \(\sigma=1\) caps \(p\) at \(\Phi(1)\approx0.84\), so the bits cannot
+        become fully committed.  BES has unconstrained logits and no such
+        scale parameter.
+  \item \textbf{Noise replay.} The latent score needs \(\varepsilon\) at
+        update time, so the noise stream has to be stored or replayed.  The
+        exact bit score needs only \(b\) and \(p\); the noise can be discarded
+        after sampling.
+  \item \textbf{Initialisation.} After quantization only \(\sign(\theta)\)
+        matters.  Glorot initialisation gives a random sign pattern, not a
+        deliberate quantized-network prior; zero initialisation is the
+        symmetric maximum-entropy choice.
+\end{itemize}
+
+\section{Pseudocode}
+
+\subsection{BES}
+
+\begin{verbatim}
+initialize logits eta
+repeat:
+    p = sigmoid(eta)
+    sample b_i ~ Bernoulli(p) for all i
+    evaluate f_i = f(b_i)
+    u_i = f_i - mean(f)
+    eta += lr / P * sum_i u_i * (b_i - p)
+\end{verbatim}
+
+\subsection{GES with the latent score}
+
+\begin{verbatim}
+initialize theta
+repeat:
+    sample eps_i ~ N(0, I)
+    b_i = (theta + sigma * eps_i > 0)
+    evaluate f_i = f(b_i)
+    u_i = f_i - mean(f)
+    theta += lr / P * sum_i u_i * eps_i / sigma
+\end{verbatim}
+
+\subsection{GES with the exact Bernoulli score}
+
+\begin{verbatim}
+initialize theta
+repeat:
+    sample eps_i ~ N(0, I)
+    b_i = (theta + sigma * eps_i > 0)
+    evaluate f_i = f(b_i)
+    u_i = f_i - mean(f)
+
+    a = theta / sigma
+    p1 = 0.5 * erfc(-a / sqrt(2))   # P(bit = 1)
+    p0 = 0.5 * erfc( a / sqrt(2))   # P(bit = 0)
+    c  = phi(a) / (p1 * p0)         # use c ~ |a| in the tails
+    S_plus  = sum of u_i over samples with bit = 1
+    S_minus = sum of u_i over samples with bit = 0
+    theta += lr / P * c / sigma * (p0 * S_plus - p1 * S_minus)
+\end{verbatim}
+
+\section{What happens in this repository}
+
+The code exposes the score as a parameter:
+\begin{itemize}
+  \item \texttt{score="latent"} is the original Gaussian score
+        \(\varepsilon/\sigma\) and uses noise replay at update time.
+  \item \texttt{score="bernoulli"} is the exact induced-bit score.  It uses
+        the stable \texttt{erfc} tails and the population-sum form above, and
+        it never needs the noise stream at update time.
+\end{itemize}
+The command-line option is \texttt{--score latent|bernoulli}.  The default
+initialisation is \texttt{--init zero}; the \(\theta\) projection is opt-in
+with \texttt{--theta-clip} (with \texttt{--no-theta-clip} kept as a deprecated
+no-op).  The exact-score reduction chunks the boolean population, so a full
+\((P,D)\) float copy is never materialised.  Unit tests cover the exact score
+against a hand-written reference, the committed tails, gradient-chunk parity,
+and the no-replay property.
+
+\section{A matched-budget experiment}
+
+Table~\ref{tab:comparison} shows a single-seed comparison on the paper
+architecture \(784\to256\to256\to10\), ReLU hidden units, He scaling,
+population 2048, fitness batch 4096, rank shaping, seed 42, and 2000
+iterations.  BES uses weights-only (\(\sigma=0\)) and learning rate
+\(100/P\approx0.0488\).  GES uses \(\sigma=1\), zero initialisation, no clip,
+and learning rates 30 and 100.  The learning rates are not directly
+comparable across links.
+
+\begin{table}[t]
+  \centering
+  \small
+  \caption{Matched-budget comparison on MNIST.  GES entries are single-seed
+  (42) runs.  The BES mean over seeds 42--46 at 2000 iterations is
+  \(0.9801\pm0.0013\) validation and \(0.9771\pm0.0010\) test.  Entropy and
+  committed fraction are diagnostics of the induced bit policy.  BES at 5000
+  iterations is shown for context but is not budget-matched.}
+  \label{tab:comparison}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Run & Val. acc. & Test acc. & Entropy & Committed \\
+    \midrule
+    BES, 2000, seed 42              & 0.9795 & 0.9771 & 0.0611 & 83.5\% \\
+    GES-Bernoulli, 2000, \(\eta=30\)  & 0.9778 & \textbf{0.9775}
+                                    & 0.0328 & 92.7\% \\
+    GES-Bernoulli, 2000, \(\eta=100\) & 0.9775 & 0.9745
+                                    & 0.00095 & 99.9\% \\
+    BES, 5000, seed 42              & \textbf{0.9810} & \textbf{0.9789}
+                                    & 0.0202 & 96.4\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+At the matched 2000-iteration budget, GES-Bernoulli at \(\eta=30\) is 0.17
+percentage points behind BES seed 42 on validation but 0.04 points ahead on
+test; against the five-seed BES mean it is within seed noise on test and about
+1.8 standard deviations low on validation.  A single GES seed cannot settle
+that difference.  The \(\eta=100\) run converges faster early---at iteration
+300 it reaches 0.9718 validation versus 0.9642 for BES and 0.9595 for
+GES at \(\eta=30\)---but it commits almost completely and finishes lower on
+test.  BES continues to 0.9810/0.9789 at 5000 iterations, while the GES runs
+were stopped at 2000.  Wall time is comparable at 2000 iterations: about 41
+minutes for GES and 42 minutes for BES.
+
+The commitment diagnostics show the link effect: at 2000 iterations the
+exact-score GES has entropy 0.033 (\(\eta=30\)) or 0.001 (\(\eta=100\)), versus
+0.061 for BES.  The probit link commits earlier at the same nominal learning
+rate.  That is not automatically better; the \(\eta=100\) plateau suggests
+premature saturation.
+
+\section{Common pitfalls}
+
+\begin{enumerate}
+  \item \textbf{Confusing \(p\) and \(\theta\).}
+        The bit probability is \(p=\Phi(\theta/\sigma)\); \(\theta\) itself is
+        a logit-like latent, not a probability.
+  \item \textbf{Thinking the latent score is ``wrong''.}
+        It is unbiased for the same objective; it is just higher variance and
+        needs noise replay.
+  \item \textbf{Thinking exact-score GES is identical to BES.}
+        It is a probit-link BES.  The link changes the effective learning rate
+        and the tail behaviour.
+  \item \textbf{Calling default BES natural gradient.}
+        Default BES is vanilla REINFORCE in logit coordinates; only
+        \texttt{natural=True} divides by the Fisher information.
+  \item \textbf{Forgetting the entropy floor.}
+        With \(\sigma=1\) and \(\theta\) clipped to \([-1,1]\), \(p\) cannot
+        exceed \(\Phi(1)\approx0.84\).  The search can never fully commit.
+  \item \textbf{Claiming unbiasedness with rank shaping.}
+        Rank and standardisation are population-dependent nonlinearities, so
+        they bias the estimator.  The unbiasedness statements in this note
+        assume a fixed, non-shaped utility.
+  \item \textbf{Comparing learning rates across parameterisations.}
+        A step of size \(\eta\) in \(\eta\)-space, \(\theta\)-space, and
+        \(p\)-space means different things.  Compare effective \(p\)-space
+        steps, or tune each link separately.
+  \item \textbf{Losing the tail in floating point.}
+        Compute \(p_1\) and \(p_0\) with \texttt{erfc}; do not compute
+        \(1-\Phi(a)\) by subtraction in the committed tails.
+\end{enumerate}
+
+\section{Exercises}
+
+\begin{enumerate}
+  \item Derive \(\E[\varepsilon\mid b=1]=\phi(a)/\Phi(a)\) by differentiating
+        the normal density.
+  \item Verify that the exact-score update has the same expectation as the
+        latent-score update for a single bit.
+  \item Show that the variance of the exact score is
+        \(\phi(a)^2/(\sigma^2p(1-p))\) and find its maximum over \(p\).
+  \item Implement the one-bit exact score in Python and check it against a
+        finite-difference estimate of \(dG/d\theta\).
+  \item Show that the \(p\)-space step of natural BES is proportional to
+        \(b-p\), and derive the GES natural update that matches it.
+  \item Explain why the latent score needs the noise at update time but the
+        exact score does not.
+\end{enumerate}
+
+\section{Summary}
+
+\begin{itemize}
+  \item GES samples bits with \(p_j=\Phi(\theta_j/\sigma)\), so it induces a
+        product Bernoulli policy.
+  \item The latent score \(\varepsilon/\sigma\) and the exact bit score
+        \((b-p)\phi(a)/(\sigma p(1-p))\) have the same expectation.
+  \item The exact score is the conditional expectation of the latent score
+        given the bits; it is a Rao--Blackwellization and has lower variance.
+  \item Exact-score GES is a probit-link BES, not the same algorithm as BES.
+  \item Natural-gradient BES matches a natural-gradient GES in probability
+        space; plain exact-score GES does not.
+  \item The remaining differences are the link, sampler, scale, constraints,
+        and optimizer details.
+\end{itemize}
+
+\begin{thebibliography}{9}
+
+\bibitem{williams1992}
+R.~J. Williams.
+\newblock Simple statistical gradient-following algorithms for connectionist
+  reinforcement learning.
+\newblock \emph{Machine Learning}, 8:229--256, 1992.
+
+\bibitem{salimans2017}
+T.~Salimans, J.~Ho, X.~Chen, S.~Sidor, and I.~Sutskever.
+\newblock Evolution strategies as a scalable alternative to reinforcement
+  learning.
+\newblock arXiv:1703.03864, 2017.
+
+\bibitem{wierstra2014}
+D.~Wierstra, T.~Schaul, T.~Glasmachers, Y.~Sun, J.~Peters, and
+  J.~Schmidhuber.
+\newblock Natural evolution strategies.
+\newblock \emph{Journal of Machine Learning Research}, 15:949--980, 2014.
+
+\bibitem{meng2020}
+X.~Meng, R.~Bachmann, and M.~E. Khan.
+\newblock Training binary neural networks using the Bayesian learning rule.
+\newblock In \emph{Proceedings of the 37th International Conference on Machine
+  Learning}, 2020.
+
+\bibitem{helwegen2019}
+K.~Helwegen, J.~Widdicombe, L.~Geiger, Z.~Liu, K.-T. Cheng, and R.~Nusselder.
+\newblock Latent weights do not exist: Rethinking binarized neural network
+  optimization.
+\newblock In \emph{Advances in Neural Information Processing Systems 32}, 2019.
+
+\end{thebibliography}
+
+\end{document}

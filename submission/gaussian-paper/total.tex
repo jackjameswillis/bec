@@ -100,7 +100,7 @@ TODO
 %
 % REINFORCE gradient:
 %   nabla_theta log N(x_i; theta, sigma^2 I) = (x_i - theta)/sigma^2 = eps_i/sigma,
-% so the population-summed update is
+% so the population-mean update is
 %   theta <- theta + eta/(P sigma) * sum_i u_i eps_i
 % with shaped fitness u_i. Note the score does not depend on the network at
 % all: only the pre-quantization sampling noise enters the estimator.

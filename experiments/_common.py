@@ -44,12 +44,20 @@ def metrics(bits, bias, x, y, args, shapes, chunk_size=8192, scales=None):
 
 
 def mode_scales(algo):
-    """Mode-individual group scales in the log-space form consumed by
+    """Reported-individual group scales in the log-space form consumed by
     ``mlp.population_metrics`` (which exps internally), or None."""
-    if not hasattr(algo, "theta_scale"):
-        return None
-    theta = algo.theta_scale
-    return theta if int(theta.shape[0]) > 0 else None
+    if hasattr(algo, "theta_scale"):
+        theta = algo.theta_scale
+        return theta if int(theta.shape[0]) > 0 else None
+    bestsofar = getattr(algo, "bestsofar_scale", None)
+    if callable(bestsofar):
+        scales = bestsofar()
+        if scales is not None:
+            return scales if int(scales.shape[0]) > 0 else None
+    if hasattr(algo, "best_scale"):
+        scales = algo.best_scale()
+        return scales if int(scales.shape[0]) > 0 else None
+    return None
 
 
 def population_scales(algo, index=None):
@@ -61,10 +69,14 @@ def population_scales(algo, index=None):
 
 
 def final_metrics(algo, x_val, y_val, x_test, y_test, args, shapes):
-    """Full val/test metrics of an algorithm's mode/best individual."""
+    """Full val/test metrics of an algorithm's reported individual."""
+    bestsofar_bits = getattr(algo, "bestsofar_bits", None)
     if hasattr(algo, "mode_bits"):
         bits = algo.mode_bits()
         bias = algo.mode_bias() if hasattr(algo, "mode_bias") else None
+    elif callable(bestsofar_bits) and bestsofar_bits() is not None:
+        bits = bestsofar_bits()
+        bias = algo.bestsofar_bias()
     else:
         bits, bias = algo.best_bits(), algo.best_bias()
     scales = mode_scales(algo)

@@ -38,10 +38,10 @@ Two optimisation methods to compare on binary neural networks:
 
 ## Microbial GA (BNN) — algorithm
 
-- Persistent population (uniform Bernoulli-0.5 weight bits, zero continuous biases) evolved by microbial tournaments (port of `/data/mgab`): per iteration a random perfect matching over ring demes (each unpaired individual picks a random unpaired partner in its forward window `{i+1 … i+deme_size−1} (mod P)`; `deme_size ≥ P` = fully mixed), higher fitness wins, the loser per pair is overwritten in place.
-- Loser update: uniform crossover (copy winner's gene per weight bit / per bias coordinate with probability `crossrate`, default 0.5; 1 = full clone) then mutation — per-weight-bit flips with probability `mutation_rate` (default 1e-3) and Gaussian bias noise `N(0, bias_std)` (default 0.01). Winners untouched (best individual never destroyed).
+- Persistent population (Bernoulli `p_init` weight bits, default 0.5; zero continuous biases, optional log-space group scales initialised to the static scale) evolved by microbial tournaments (port of `/data/mgab`): per iteration a random perfect matching over ring demes (each unpaired individual picks a random unpaired partner in its forward window `{i+1 … i+deme_size−1} (mod P)`; `deme_size ≥ P` = fully mixed), higher fitness wins, the loser per pair is overwritten in place.
+- Loser update: uniform crossover (copy winner's gene per weight bit / per bias coordinate / per group-scale coordinate with probability `crossrate`, default 0.5; group scales may use a separate `scale_crossrate`; 1 = full clone) then mutation — per-weight-bit flips with probability `mutation_rate` (default 1e-3), Gaussian bias noise `N(0, bias_std)` (default 0.01) and Gaussian log-scale noise `N(0, scale_std)` (default 0.01). Winners untouched (best individual never destroyed). `bias_mode="frozen"` keeps the zero-initialised biases fixed (no bias crossover or noise), matching the BES `sigma=0` weights-only regime.
 - Fitness = same batched BNN fitness as the ES (loss default, `P/2` pairs per generation, `BNNFitness` random batch per evaluation — mgab `score_mode='batch'` protocol). Population must be even.
-- Eval candidate = current fitness argmax (`best_bits`/`best_bias`), evaluated on val/test as the ES evaluates its mode net (locked defaults, 2025-11: population 100, deme 2).
+- Eval candidate = current fitness argmax (`best_bits`/`best_bias`/`best_scale`), evaluated on val/test as the ES evaluates its mode net (locked defaults, 2025-11: population 100, deme 2).
 
 ## Population inference
 

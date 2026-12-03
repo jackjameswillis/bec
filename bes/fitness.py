@@ -14,6 +14,8 @@ batches of ``batch_size`` (last one partial) and wraps around, i.e. the
 mini-batch tournament protocol of the mgab microbial-GA reference.
 """
 
+import json
+
 import numpy as np
 import tensorflow as tf
 
@@ -67,6 +69,21 @@ class BNNFitness:
                 self.rng.choice(n, size=self.batch_size, replace=False), dtype=tf.int32
             )
         raise ValueError(f"unknown batch schedule: {self.schedule}")
+
+    def state_dict(self):
+        """Checkpointable batch-sampler RNG and cycle cursor."""
+        return {
+            "fitness_rng": np.asarray(json.dumps(self.rng.bit_generator.state)),
+            "fitness_cycle": np.int64(self._cycle),
+        }
+
+    def load_state_dict(self, state):
+        """Restore a state produced by :meth:`state_dict` in place."""
+        rng = np.random.default_rng()
+        rng.bit_generator.state = json.loads(
+            str(np.asarray(state["fitness_rng"]).item()))
+        self.rng = rng
+        self._cycle = int(np.asarray(state["fitness_cycle"]))
 
     def __call__(self, bits, bias, scales=None):
         idx = self._select_indices()

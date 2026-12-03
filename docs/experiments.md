@@ -428,15 +428,26 @@ listed in [`../results/README.md`](../results/README.md).
   layer (vs BES's 9 + 2). Wide-net memory note: a (T, D) float32 table is
   ~T*D*4 bytes (h1024 D=813k: T=1024 table = 3.3 GB — use `--table-rows 0`
   streaming, same gotcha as BES).
-- `bes/algs/mga.py`: MicrobialGA — persistent population (uniform Bernoulli 0.5 weight
-  bits, zero biases) evolved by Harvey-style microbial tournaments (port of the PyTorch
+- `bes/algs/mga.py`: MicrobialGA — persistent population (Bernoulli `p_init` weight
+  bits, default 0.5; zero biases) evolved by Harvey-style microbial tournaments (port of the PyTorch
   reference `/data/mgab`: ring-deme perfect matching via `pair()`, whole-population
   batch fitness via `BNNFitness`, winner/loser crossover/mutation in `tournaments()`;
   `step(fitness_fn)` = pair + evaluate + tournaments). Losers get uniform crossover
   (`crossrate`, per gene incl. biases) then mutation (weight-bit flips at
-  `mutation_rate`, Gaussian bias noise `bias_std`); `deme_size >= P` = fully random
-  matching; tournament losers are overwritten in place. Default eval candidate =
-  current fitness argmax (`best_bits`/`best_bias`). RNG noise (init population,
+  `mutation_rate`, Gaussian bias noise `bias_std`); `bias_mode="frozen"` keeps
+  the zero biases fixed (no bias crossover/mutation, weights-only like BES
+  `sigma=0`); `deme_size >= P` = fully random matching; tournament losers are
+  overwritten in place. Optional Bonsai-style
+  log-space group scales (`num_scale`/`scale_init`, `scale_std`,
+  `scale_crossrate`; per-coordinate winner copy then Gaussian noise) ride along
+  and are passed to `BNNFitness` as the third argument. Tournament-fitness
+  argmax remains available as `best_bits`/`best_bias`/`best_scale`, while the
+  reported validation-selected best-so-far (`consider_best`/`bestsofar_*`) is
+  banked with its val accuracy/loss and step. `run_mga.py --diagnostics` records
+  population-bit-mean entropy/commitment and fitness stats; `--save-best` dumps
+  packed best genomes at snapshot steps; `--save-state`/`--resume-state` provide
+  exact continuation (population, bias, scales, best-so-far, TF/numpy RNG,
+  fitness-sampler RNG/cycle cursor, history) at snapshots and final. RNG noise (init population,
   crossover mask, flip mask) is row-chunked now (`_bool_mask`, adaptive chunk
   min(128, 1GB/(12·D)) — same rule as BES streaming sampling) so pop-1000 at
   h1024 doesn't OOM; RNG stream changes for wide/populations > chunk (statistically
@@ -478,6 +489,9 @@ listed in [`../results/README.md`](../results/README.md).
 - `experiments/plot_mga_sweep.py`: sweep figures — per-crossrate deme trace
   plots + peak/collapse heatmap (deme × crossrate), mirroring mgab's
   `besttest_train_demesize_cr*.png` and `peak_collapse_heatmap.png`.
+- `experiments/plot_mga_run.py`: per-run MGA figures — best-so-far vs
+  current-population-best val accuracy/loss, diagnostics entropy/commitment/
+  fitness traces, and p-histogram snapshots.
 - Maths: `/data/reinforce_maths.tex` (REINFORCE), `/data/comb-exp/essays/es_derivation.md` (ES derivation).
 
 ## Gotchas

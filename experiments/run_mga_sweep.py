@@ -7,14 +7,20 @@ cycling mini-batch per iteration (mgab ``score_mode='batch'`` protocol).
 
 Every ``--eval-every`` steps the whole population is scored on the full val
 split (best/mean accuracy and loss), mirroring the mgab per-individual
-full-test monitoring at reduced frequency for CPU budgets; the best-fitness
-individual is additionally evaluated on val/test at the end of each run.
+full-test monitoring at reduced frequency for CPU budgets. The
+validation-best individual across evaluations is banked and its val/test
+metrics are reported at the end of each run, so a late collapse does not
+erase earlier progress; the history also records the current population best
+and the banked best-so-far.
 
 Usage:
   /path/to/python experiments/run_mga_sweep.py [--demelist 2,4,8,16,32,64,128,256]
       [--crossrates 1.0] [--seeds 0,1,2] [--population 256]
       [--fitness-batch 512] [--iterations 2000] [--mutation-rate 1e-4]
-      [--bias-std 1.0] [--eval-every 10] [--eval-chunk 2048]
+      [--bias-std 1.0] [--p-init 0.5] [--bias-mode evolve|frozen]
+      [--group 0] [--scale-std 0.01] [--scale-crossrate CR]
+      [--hidden 64] [--layers 1]
+      [--eval-every 10] [--eval-chunk 2048]
       [--fitness loss|accuracy] [--loss ce|hinge]
       [--out-dir results/mga_sweep_exact] [--resume]
 """
@@ -48,8 +54,14 @@ def expected_config(args, deme, crossrate, seed):
         "iterations": args.iterations,
         "mutation_rate": args.mutation_rate,
         "bias_std": args.bias_std,
+        "p_init": args.p_init,
+        "bias_mode": args.bias_mode,
+        "group": args.group,
+        "scale_std": args.scale_std,
+        "scale_crossrate": args.scale_crossrate,
         "eval_every": args.eval_every,
         "hidden": args.hidden,
+        "layers": args.layers,
         "fitness": args.fitness,
         "loss": args.loss,
         "schedule": "cycle",
@@ -59,29 +71,46 @@ def expected_config(args, deme, crossrate, seed):
 
 
 def run_cell(args, deme, crossrate, seed, x_fit, y_fit, x_val, y_val, x_test, y_test,
-             num_bits, num_bias, shapes):
+             num_bits, num_bias, num_scale, shapes):
     """One (deme, crossrate, seed) run; returns its record dict."""
     tf.keras.utils.set_random_seed(seed)
     started = time.time()
     fitness_fn = BNNFitness(x_fit, y_fit, kind=args.fitness, loss=args.loss,
                             batch_size=args.fitness_batch, seed=seed + 1,
                             shapes=shapes, schedule="cycle", scale=args.scale,
-                            activation=args.activation)
+                            activation=args.activation,
+                            group=args.group or None)
     mga = MicrobialGA(num_bits, args.population, num_bias=num_bias, deme_size=deme,
                       crossrate=crossrate, mutation_rate=args.mutation_rate,
-                      bias_std=args.bias_std, seed=seed)
+                      bias_std=args.bias_std, bias_mode=args.bias_mode,
+                      p_init=args.p_init, seed=seed, num_scale=num_scale,
+                      scale_init=None if num_scale == 0 else
+                      mlp.init_scales(shapes, args.group, args.scale),
+                      scale_std=args.scale_std,
+                      scale_crossrate=args.scale_crossrate)
 
     history = []
     def record(step):
         val_loss, val_acc = mlp.population_metrics(
             mga.population, x_val, y_val, chunk_size=args.eval_chunk, shapes=shapes,
             loss=args.loss, bias=mga.bias, scale=args.scale, activation=args.activation,
+            scales=mga.scale if num_scale > 0 else None,
+            group=args.group or None,
         )
         loss, acc = val_loss.numpy(), val_acc.numpy()
-        history.append(dict(step=step, best_val_acc=float(acc.max()),
-                            mean_val_acc=float(acc.mean()),
-                            best_val_loss=float(loss.min()),
-                            mean_val_loss=float(loss.mean())))
+        best_index = int(np.lexsort((loss, -acc))[0])
+        mga.consider_best(best_index, float(acc[best_index]),
+                          float(loss[best_index]), step)
+        best = mga.bestsofar
+        history.append(dict(
+            step=step, best_val_acc=float(acc.max()),
+            mean_val_acc=float(acc.mean()),
+            best_val_loss=float(loss.min()),
+            mean_val_loss=float(loss.mean()),
+            bestsofar_val_acc=float(best["val_acc"]),
+            bestsofar_val_loss=float(best["val_loss"]),
+            bestsofar_step=int(best["step"]),
+        ))
 
     for step in range(1, args.iterations + 1):
         mga.step(fitness_fn)
@@ -93,21 +122,31 @@ def run_cell(args, deme, crossrate, seed, x_fit, y_fit, x_val, y_val, x_test, y_
                   f"mean_val={history[-1]['mean_val_acc']:.4f} "
                   f"({time.time() - started:.0f}s)", flush=True)
 
-    val_loss, val_acc = mlp.population_metrics(tf.reshape(mga.best_bits(), (1, -1)),
-                                              x_val, y_val, shapes=shapes, loss=args.loss,
-                                              bias=tf.reshape(mga.best_bias(), (1, -1)),
-                                              scale=args.scale, activation=args.activation)
-    test_loss, test_acc = mlp.population_metrics(tf.reshape(mga.best_bits(), (1, -1)),
-                                                x_test, y_test, shapes=shapes, loss=args.loss,
-                                                bias=tf.reshape(mga.best_bias(), (1, -1)),
-                                                scale=args.scale, activation=args.activation)
+    best_bits = tf.reshape(mga.bestsofar_bits(), (1, -1))
+    best_bias = tf.reshape(mga.bestsofar_bias(), (1, -1))
+    best_scale = (tf.reshape(mga.bestsofar_scale(), (1, -1))
+                  if num_scale > 0 else None)
+    val_loss, val_acc = mlp.population_metrics(
+        best_bits, x_val, y_val, chunk_size=args.eval_chunk, shapes=shapes,
+        loss=args.loss, bias=best_bias, scale=args.scale,
+        activation=args.activation, scales=best_scale,
+        group=args.group or None)
+    test_loss, test_acc = mlp.population_metrics(
+        best_bits, x_test, y_test, chunk_size=args.eval_chunk, shapes=shapes,
+        loss=args.loss, bias=best_bias, scale=args.scale,
+        activation=args.activation, scales=best_scale,
+        group=args.group or None)
     return {
         "method": "mga_sweep",
         "config": {"population": args.population, "deme": deme, "crossrate": crossrate,
                    "seed": seed, "batch": args.fitness_batch, "iterations": args.iterations,
                    "mutation_rate": args.mutation_rate, "bias_std": args.bias_std,
+                   "p_init": args.p_init, "bias_mode": args.bias_mode,
+                   "group": args.group, "scale_std": args.scale_std,
+                   "scale_crossrate": args.scale_crossrate,
                    "eval_every": args.eval_every, "eval_chunk": args.eval_chunk,
-                   "hidden": args.hidden, "fitness": args.fitness, "loss": args.loss,
+                   "hidden": args.hidden, "layers": args.layers,
+                   "fitness": args.fitness, "loss": args.loss,
                    "schedule": "cycle", "scale": args.scale, "activation": args.activation},
         "history": history,
         "val": {"best_net_loss": float(val_loss[0]), "best_net_acc": float(val_acc[0])},
@@ -126,6 +165,26 @@ def main():
     parser.add_argument("--iterations", type=int, default=2000)
     parser.add_argument("--mutation-rate", type=float, default=1e-4)
     parser.add_argument("--bias-std", type=float, default=1.0)
+    parser.add_argument("--p-init", type=float, default=0.5,
+                        help="initial per-weight-bit probability of being 1 "
+                             "(Bernoulli init; default 0.5)")
+    parser.add_argument("--bias-mode", choices=["evolve", "frozen"],
+                        default="evolve",
+                        help="'evolve' crosses over and mutates biases; "
+                             "'frozen' keeps the zero-initialised biases fixed "
+                             "(weights-only search, matching BES sigma=0)")
+    parser.add_argument("--group", type=int, default=0,
+                        help="group-scale size: contiguous chunks of this many "
+                             "incoming weights per output row each get a "
+                             "learned positive scale (0 = off). When on, the "
+                             "static --scale mode is disabled in the forward "
+                             "and every group starts at its value instead")
+    parser.add_argument("--scale-std", type=float, default=0.01,
+                        help="std of Gaussian noise added to loser log-space "
+                             "group scales (only with --group)")
+    parser.add_argument("--scale-crossrate", type=float, default=None,
+                        help="per-scale probability that a loser copies the "
+                             "winner's log-scale (default: same as --crossrate)")
     parser.add_argument("--eval-every", type=int, default=10,
                         help="dense full-set population monitoring cadence")
     parser.add_argument("--eval-chunk", type=int, default=2048,
@@ -139,6 +198,8 @@ def main():
                         help="hidden activation: 'sign' (binary) or 'relu' (mgab parity)")
     parser.add_argument("--hidden", type=int, default=64,
                         help="hidden layer width (default 64; 1024 for wide-net probes)")
+    parser.add_argument("--layers", type=int, default=1,
+                        help="hidden depth (default 1; 2 for the h256x2 paper recipe)")
     parser.add_argument("--fitness", choices=["loss", "accuracy"], default="loss")
     parser.add_argument("--loss", choices=["ce", "hinge"], default="ce")
     parser.add_argument("--out-dir", type=str, default=None)
@@ -161,6 +222,16 @@ def main():
         parser.error("--eval-chunk must be positive")
     if args.hidden <= 0:
         parser.error("--hidden must be positive")
+    if args.layers <= 0:
+        parser.error("--layers must be positive")
+    if not 0.0 < args.p_init < 1.0:
+        parser.error("--p-init must be in (0, 1)")
+    if args.group < 0:
+        parser.error("--group must be non-negative")
+    if args.scale_std < 0:
+        parser.error("--scale-std must be non-negative")
+    if args.scale_crossrate is not None and not 0.0 <= args.scale_crossrate <= 1.0:
+        parser.error("--scale-crossrate must be in [0, 1]")
     demes = [int(d) for d in args.demelist.split(",") if d.strip()]
     crossrates = [float(c) for c in args.crossrates.split(",") if c.strip()]
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
@@ -170,15 +241,27 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     (x_fit, y_fit), (x_val, y_val), (x_test, y_test) = data.load_data()
-    shapes = mlp.weight_shapes(hidden_units=args.hidden)
-    num_bits, num_bias = mlp.num_bits(hidden_units=args.hidden), mlp.num_bias(hidden_units=args.hidden)
+    hidden_units = tuple([int(args.hidden)] * int(args.layers))
+    shapes = mlp.weight_shapes(hidden_units=hidden_units)
+    num_bits, num_bias = mlp.num_bits(hidden_units=hidden_units), mlp.num_bias(hidden_units=hidden_units)
+    num_scale = mlp.num_scale(shapes, args.group) if args.group > 0 else 0
     if args.population % 2:
         raise SystemExit("population must be even for the ring pairing")
 
     def cell_tag(deme, cr):
         tag = f"p{args.population}_d{deme}_b{args.fitness_batch}_cr{cr}"
-        if args.hidden != 64:
+        if args.hidden != 64 or args.layers != 1:
             tag += f"_h{args.hidden}"
+            if args.layers != 1:
+                tag += f"x{args.layers}"
+        if args.group > 0:
+            tag += f"_g{args.group}_ss{args.scale_std}"
+            if args.scale_crossrate is not None:
+                tag += f"_scr{args.scale_crossrate}"
+        if args.bias_mode != "evolve":
+            tag += f"_{args.bias_mode}"
+        if args.p_init != 0.5:
+            tag += f"_pi{args.p_init}"
         return tag
 
     summary = {}
@@ -228,7 +311,8 @@ def main():
                                   flush=True)
                 if rec is None:
                     rec = run_cell(args, deme, cr, seed, x_fit, y_fit, x_val, y_val,
-                                   x_test, y_test, num_bits, num_bias, shapes)
+                                   x_test, y_test, num_bits, num_bias, num_scale,
+                                   shapes)
                     path.write_text(json.dumps(rec, indent=2))
                 finals.append(rec["history"][-1]["best_val_acc"])
                 peaks.append(max(h["best_val_acc"] for h in rec["history"]))

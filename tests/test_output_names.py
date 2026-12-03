@@ -25,10 +25,17 @@ def main():
     ), stem
     assert "_s0.0" in stem and "_it200" in stem
 
+    es_g = SimpleNamespace(**vars(es), group=128, scale_sigma=0.1, scale_lr=0.003)
+    stem_g = es_stem(es_g)
+    assert "_g128_ss0.1_slr0.003_seed42" in stem_g, stem_g
+    es_g2 = SimpleNamespace(**vars(es), group=64)
+    assert "_g64_seed42" in es_stem(es_g2)
+
     ges = SimpleNamespace(
         fitness="loss", loss="ce", hidden=64, layers=1, scale="fixed",
         activation="sign", population=100, lr=0.1, sigma=1.0, init_std=1.0,
-        seed=7, iterations=300, table_rows=1024, antithetic=True,
+        init="gaussian", theta_clip=False, score="latent", seed=7,
+        iterations=300, table_rows=1024, antithetic=True,
         shaping="standardize", adam=True, diagnostics=True,
     )
     stem = ges_stem(ges)
@@ -37,16 +44,28 @@ def main():
         "_seed7_it300_t1024_anti_shstandardize_adam_diag"
     ), stem
     assert "_s1.0" in stem and "_it300" in stem and "_is1.0" in stem
+    ges.init = "glorot"
+    assert "_glorot" in ges_stem(ges)
+    ges.init = "zero"
+    assert "_zero" in ges_stem(ges)
+    ges.theta_clip = True
+    assert "_clip" in ges_stem(ges)
+    ges.theta_clip = False
+    ges.score = "bernoulli"
+    assert "_scorebernoulli" in ges_stem(ges)
 
     ste = SimpleNamespace(
         hidden=256, layers=2, scale="he", optimizer="adam",
-        no_input_quant=True, use_bias=True, learning_rate=0.001,
-        epochs=100, batch_size=512, seed=42,
+        no_input_quant=True, no_weight_clip=False, use_bias=True,
+        learning_rate=0.001, epochs=100, batch_size=512, seed=42,
     )
     stem = ste_stem(ste, "20261118_120000")
     assert stem == (
         "ste_h256x2_he_adam_noiq_bias_lr0.001_e100_b512_seed42_20261118_120000"
     ), stem
+    ste.no_weight_clip = True
+    assert "_noclip" in ste_stem(ste, "20261118_120000")
+    ste.no_weight_clip = False
     ste.learning_rate = 0.01
     assert ste_stem(ste, "20261118_120000") != stem
     print("default output stems OK")

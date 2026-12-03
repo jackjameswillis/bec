@@ -11,11 +11,11 @@ denominator ``theta (1 - theta)`` of the comb-exp probability parameterisation
 cancels exactly under this sigmoid reparameterisation.
 
 REINFORCE update with mean-fitness baseline (locked decision), in the
-population-summed estimator form of comb-exp ``algs/es.py``:
+population-mean estimator form of comb-exp ``algs/es.py``:
 
-    theta <- theta + lr * sum_i (f_i - mean(f)) * (x_i - sigmoid(theta))
+    theta <- theta + (lr / P) * sum_i (f_i - mean(f)) * (x_i - sigmoid(theta))
 
-where the population sum scales the effective learning rate by P. Fitness is
+so the effective step is independent of the population size. Fitness is
 maximised, matching comb-exp convention: pass loss fitness negated.
 
 Perturbations come from a pre-generated table instead of random numbers
@@ -41,11 +41,22 @@ OpenAI-ES). An odd population appends one unpaired row.
 Continuous layer biases (hidden + output) ride along in the same population:
 weight bits keep the Bernoulli logit distribution while biases are sampled
 from a Gaussian with mean ``theta_bias`` and fixed perturbation scale
-``sigma``. Both coordinates are updated by the same population-summed
+``sigma``. Both coordinates are updated by the same population-mean
 REINFORCE step — Bernoulli score ``(z - s) / 2`` for weights, Gaussian score
 ``(b - theta_bias) / sigma^2`` for biases. The bias coordinate may take its
 own learning rate (``bias_lr``); ``None`` (default) falls back to the shared
 ``lr`` — the score is untouched, only the step size differs.
+
+Continuous group-scale coordinates (Bonsai g128-style positive weight-block
+scales) ride along the same way, parameterised in log space
+(``s = exp(theta_scale)`` so positivity is automatic and perturbations are
+multiplicative; a negative scale would just be a group-wide bit flip, which
+the Bernoulli side already covers). They use the same Gaussian location-family
+score as the biases with their own perturbation scale ``scale_sigma`` (``None``
+falls back to ``sigma``) and their own learning rate ``scale_lr`` (``None``
+falls back to ``lr``). ``scale_sigma == 0`` freezes the scales at their init
+values. The init is expected in log space (``mlp.init_scales``), typically the
+log of the static per-layer scale, so the run starts at the static baseline.
 
 Fitness shaping (``shaping``) replaces the raw advantage ``f_i - mean(f)``
 with a bounded per-individual utility shared by both coordinate gradients
@@ -58,7 +69,7 @@ are not unbiased REINFORCE baselines — they bound the step
 size and decouple it from the fitness scale (e.g. exploding CE), at the cost
 of estimator bias.
 
-With ``adam=True`` the population-summed gradients are preprocessed by a
+With ``adam=True`` the population-mean gradients are preprocessed by a
 per-coordinate Adam rule (shared step counter, bias-corrected moments,
 OpenAI-ES 1703.03864 style) instead of being added raw: each coordinate's
 step becomes ``lr * m_hat / (sqrt(v_hat) + eps)``, bounded by ~``lr`` per
@@ -93,17 +104,21 @@ from bes.algs._common import (
 class BES(ESCommon):
     """Bernoulli(logit) search distribution over binary individuals.
 
-    Continuous bias coordinates (hidden + output layers) ride along in the
-    same population: weights are sign bits with ``p(z=+1) = sigma(theta)`` while
-    biases are Gaussian with mean ``theta_bias`` and fixed perturbation scale
-    ``sigma``. Both are updated by the same population-summed REINFORCE step.
+    Continuous bias coordinates (hidden + output layers) and continuous
+    log-space group-scale coordinates ride along in the same population:
+    weights are sign bits with ``p(z=+1) = sigma(theta)`` while biases are
+    Gaussian with mean ``theta_bias`` and fixed perturbation scale ``sigma``
+    and log-scales are Gaussian with mean ``theta_scale`` and fixed scale
+    ``scale_sigma``. All are updated by the same population-mean REINFORCE
+    step.
     """
 
     def __init__(self, num_bits, population_size, p_init=0.5, table_rows=1024,
                  antithetic=False, seed=None, num_bias=0, sigma=0.1,
                  shaping="none", bias_lr=None, adam=False,
                  beta1=0.9, beta2=0.999, eps=1e-8,
-                 natural=False, natural_eps=1e-2):
+                 natural=False, natural_eps=1e-2,
+                 num_scale=0, scale_init=None, scale_lr=None, scale_sigma=None):
         p = float(p_init)
         if not 0.0 < p < 1.0:
             raise ValueError(f"p_init must be in (0, 1), got {p_init}")
@@ -116,6 +131,8 @@ class BES(ESCommon):
                 f"population_size must be positive, got {population_size}")
         if int(num_bias) < 0:
             raise ValueError(f"num_bias must be non-negative, got {num_bias}")
+        if int(num_scale) < 0:
+            raise ValueError(f"num_scale must be non-negative, got {num_scale}")
         if shaping not in ("none", "standardize", "rank"):
             raise ValueError(f"unknown fitness shaping: {shaping}")
         if table_rows is not None and int(table_rows) < 0:
@@ -123,11 +140,14 @@ class BES(ESCommon):
         logit = tf.constant(tf.math.log(p / (1.0 - p)), tf.float32)
         self.num_bits = int(num_bits)
         self.num_bias = int(num_bias)
+        self.num_scale = int(num_scale)
         self.population_size = int(population_size)
         self.antithetic = bool(antithetic)
         self.sigma = float(sigma)
+        self.scale_sigma = self.sigma if scale_sigma is None else float(scale_sigma)
         self.shaping = str(shaping)
         self.bias_lr = None if bias_lr is None else float(bias_lr)
+        self.scale_lr = None if scale_lr is None else float(scale_lr)
         self.adam = bool(adam)
         self.beta1 = float(beta1)
         self.beta2 = float(beta2)
@@ -138,10 +158,15 @@ class BES(ESCommon):
         self.table_rows = None if not table_rows else int(table_rows)
         self.theta = tf.Variable(tf.fill([self.num_bits], logit), trainable=False)
         self.theta_bias = tf.Variable(tf.zeros([self.num_bias], tf.float32), trainable=False)
+        if scale_init is None:
+            scale_init = tf.zeros([self.num_scale], tf.float32)
+        self.theta_scale = tf.Variable(tf.cast(scale_init, tf.float32), trainable=False)
         self._m = tf.Variable(tf.zeros([self.num_bits], tf.float32), trainable=False)
         self._v = tf.Variable(tf.zeros([self.num_bits], tf.float32), trainable=False)
         self._m_bias = tf.Variable(tf.zeros([self.num_bias], tf.float32), trainable=False)
         self._v_bias = tf.Variable(tf.zeros([self.num_bias], tf.float32), trainable=False)
+        self._m_scale = tf.Variable(tf.zeros([self.num_scale], tf.float32), trainable=False)
+        self._v_scale = tf.Variable(tf.zeros([self.num_scale], tf.float32), trainable=False)
         self._gen = tf.random.Generator.from_seed(
             0 if seed is None else seed
         )
@@ -157,6 +182,7 @@ class BES(ESCommon):
         self._sample_chunk = row_chunk_size(self.num_bits)
         self.population = None
         self.bias = tf.zeros([self.population_size, self.num_bias], tf.float32)
+        self.scale = tf.zeros([self.population_size, self.num_scale], tf.float32)
         self.fitness = None
 
     def probs(self):
@@ -199,6 +225,8 @@ class BES(ESCommon):
             self.population = (
                 tf.concat(parts, axis=0) if len(parts) > 1 else parts[0])
             self.bias = self._sample_bias()
+            if self.num_scale > 0:
+                self.scale = self._sample_scale()
             return self.population
 
         k = self.population_size // 2
@@ -217,6 +245,8 @@ class BES(ESCommon):
             pos += m
         self.population = tf.concat(paired_plus + mirrored + tail_plus, axis=0)
         self.bias = self._sample_bias()
+        if self.num_scale > 0:
+            self.scale = self._sample_scale()
         return self.population
 
     def _sample_bias(self):
@@ -241,8 +271,31 @@ class BES(ESCommon):
         eps = self._gen.normal([p, d], stddev=self.sigma)
         return self.theta_bias + eps
 
+    def _sample_scale(self):
+        """(P, D_s) Gaussian log-scale values for the current generation.
+
+        Mirrors ``_sample_bias`` exactly (same antithetic handling, frozen
+        mean when ``scale_sigma == 0``) with ``theta_scale``/``scale_sigma``;
+        drawn after the bias stream so legacy runs (``num_scale == 0``)
+        consume no extra random numbers.
+        """
+        p, d = self.population_size, self.num_scale
+        if self.scale_sigma == 0.0:
+            return tf.broadcast_to(self.theta_scale[None, :], [p, d])
+        if self.antithetic:
+            k = p // 2
+            eps = self._gen.normal([k, d], stddev=self.scale_sigma)
+            scale = tf.concat(
+                [self.theta_scale + eps, self.theta_scale - eps], axis=0)
+            if p % 2:
+                tail = self._gen.normal([1, d], stddev=self.scale_sigma)
+                scale = tf.concat([scale, self.theta_scale + tail], axis=0)
+            return scale[:p]
+        eps = self._gen.normal([p, d], stddev=self.scale_sigma)
+        return self.theta_scale + eps
+
     def evaluate(self, fitness_fn):
-        self.fitness = fitness_fn(self.population, self.bias)
+        self.fitness = fitness_fn(self.population, self.bias, self.scale)
 
     def update(self, lr, grad_chunk=None):
         s = self.probs()
@@ -250,7 +303,7 @@ class BES(ESCommon):
         u = self._utility()
         if grad_chunk is None or grad_chunk >= p:
             x = tf.cast(self.population, tf.float32)
-            grad = tf.reduce_sum(u[:, None] * (x - s), axis=0)
+            grad = tf.reduce_sum(u[:, None] * (x - s), axis=0) / p
         else:
             grad_chunk = int(grad_chunk)
             parts = []
@@ -258,28 +311,43 @@ class BES(ESCommon):
                 x = tf.cast(self.population[i:i + grad_chunk], tf.float32)
                 parts.append(tf.reduce_sum(
                     u[i:i + grad_chunk, None] * (x - s), axis=0))
-            grad = tf.add_n(parts)
+            grad = tf.add_n(parts) / p
         if self.natural:
             grad = grad / (s * (1.0 - s) + self.natural_eps)
         if self.num_bias > 0 and self.sigma > 0.0:
             grad_bias = tf.reduce_sum(
                 u[:, None] * (self.bias - self.theta_bias[None, :]) / (self.sigma ** 2),
                 axis=0,
-            )
+            ) / p
             step_bias = lr if self.bias_lr is None else self.bias_lr
         else:
             grad_bias = None
             step_bias = None
+        if self.num_scale > 0 and self.scale_sigma > 0.0:
+            grad_scale = tf.reduce_sum(
+                u[:, None]
+                * (self.scale - self.theta_scale[None, :]) / (self.scale_sigma ** 2),
+                axis=0,
+            ) / p
+            step_scale = lr if self.scale_lr is None else self.scale_lr
+        else:
+            grad_scale = None
+            step_scale = None
         if self.adam:
             self._adam_t += 1
             self._adam_step(self.theta, grad, self._m, self._v, lr)
             if grad_bias is not None:
                 self._adam_step(self.theta_bias, grad_bias,
                                 self._m_bias, self._v_bias, step_bias)
+            if grad_scale is not None:
+                self._adam_step(self.theta_scale, grad_scale,
+                                self._m_scale, self._v_scale, step_scale)
         else:
             self.theta.assign_add(tf.cast(lr, tf.float32) * grad)
             if grad_bias is not None:
                 self.theta_bias.assign_add(tf.cast(step_bias, tf.float32) * grad_bias)
+            if grad_scale is not None:
+                self.theta_scale.assign_add(tf.cast(step_scale, tf.float32) * grad_scale)
 
     def mode_bits(self):
         """Most probable individual: (D,) bool, bit = probs > 0.5."""
@@ -288,6 +356,10 @@ class BES(ESCommon):
     def mode_bias(self):
         """Current learned bias estimate for the mode individual: (D_b,) float32."""
         return self.theta_bias
+
+    def mode_scale(self):
+        """Current learned group-scale estimate for the mode individual: (D_s,) float32."""
+        return tf.exp(self.theta_scale)
 
     def diagnostics(self, layer_sizes=None):
         """Entropy/commitment stats of the current Bernoulli distribution."""

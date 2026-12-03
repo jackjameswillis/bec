@@ -5,10 +5,9 @@ Base recipe (best stable recorded ES configuration on this baseline):
 h1024x1, relu hidden units, he pre-activation scale, loss-based fitness on
 categorical cross-entropy, sigma=0 (weights-only search, biases frozen at
 zero), standardize shaping, no antithetic pairing, no perturbation table,
-fitness batch 4096, and lr = --lr-scale / population (the REINFORCE
-estimator is population-summed, E[g] ~ P, so lr ~ 1/P holds the effective
-step size constant across population sizes while gradient SNR grows
-~ sqrt(P)).
+fitness batch 4096, and lr = --lr-scale (the REINFORCE estimator is
+population-averaged, so the learning rate is population-invariant while
+gradient SNR grows ~ sqrt(P)).
 
 Arms (each varies one factor, everything else at base):
   pop    population in --pops at h1024x1
@@ -138,8 +137,9 @@ def main():
                         help="full-val eval cadence (0 = only the final iteration)")
     parser.add_argument("--pops", type=str, default="128,256,512,1024")
     parser.add_argument("--lr-scale", type=float, default=100.0,
-                        help="lr = lr-scale / population (step-size rule for "
-                             "the population-summed estimator)")
+                        help="learning rate passed to run_es.py (the estimator "
+                             "is population-averaged, so lr is "
+                             "population-invariant)")
     parser.add_argument("--sweep-pop", type=int, default=0,
                         help="population for the depth/shape/batch arms "
                              "(0 = max of --pops)")
@@ -196,7 +196,7 @@ def main():
     specs, cells = {}, []
 
     def register(arm, label, hidden, layers, pop, batch, shaping):
-        lr = args.lr_scale / pop
+        lr = args.lr_scale
         levers = dict(GPU_LEVERS.get((hidden, layers),
                                      dict(chunk=512, grad_chunk=32,
                                           pop_chunk=128)))
@@ -313,7 +313,7 @@ def main():
                                                 scale="he", activation="relu",
                                                 fitness="loss", loss="ce",
                                                 sigma=0.0, table_rows=0,
-                                                lr_rule="lr_scale/pop"))}
+                                                lr_rule="lr_scale"))}
     for arm in dict.fromkeys(cell["arm"] for cell in cells):
         section = {}
         for cell in (c for c in cells if c["arm"] == arm):

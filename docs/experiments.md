@@ -41,13 +41,13 @@ listed in [`../results/README.md`](../results/README.md).
   - `/data/ste/venv/bin/python tests/test_gradient.py` — REINFORCE gradient vs exact enumeration (OK)
   - `/data/ste/venv/bin/python tests/test_shaping.py` — BES fitness shaping: none/standardize/rank utilities + update parity; argsort rank matches the ordinal-rank reference across sizes/ties (OK)
   - `/data/ste/venv/bin/python tests/test_es_table.py` — BES perturbation-table sampler (OK)
-  - `/data/ste/venv/bin/python tests/test_ges.py` — GaussianES determinism/table-wraparound, known-noise numpy parity, streaming re-draw consistency, linear-fitness score unbiasedness vs the closed-form Phi gradient, BES shaping parity, grad-chunk parity, theta=0 diagnostics, theta clipping (OK)
+  - `/data/ste/venv/bin/python tests/test_ges.py` — GaussianES determinism/table-wraparound, known-noise numpy parity, streaming re-draw consistency, linear-fitness latent-score unbiasedness vs the closed-form Phi gradient, exact Bernoulli-score parity/no-replay, BES shaping parity, grad-chunk parity, theta=0 diagnostics, opt-in theta clipping (OK)
   - `/data/ste/venv/bin/python tests/test_mga.py` — MicrobialGA pairing/tournament operators (OK)
   - `/data/ste/venv/bin/python tests/test_fitness.py` — BNNFitness batch schedules: cycle (mgab protocol) + random (OK)
   - `/data/ste/venv/bin/python tests/test_forward.py` — BNN forward/loss parity vs hand-rolled reference, fixed/he/none scale modes (pure TF, never imports larq; OK)
 - STE baseline: `cd /data/bes && TF_USE_LEGACY_KERAS=1 /data/ste/venv/bin/python experiments/run_ste.py [--epochs 25] [--batch-size 512] [--learning-rate 0.001] [--hidden 64] [--layers 1] [--scale none|fixed|he] [--eval-every N] [--optimizer sgd|adam] [--no-input-quant] [--use-bias] [--seed 42] [--out PATH]` (default result stems include lr, epochs, and batch size)
-- BES: `cd /data/bes && /data/ste/venv/bin/python experiments/run_es.py [--population 100] [--lr 0.1] [--iterations 300] [--fitness loss|accuracy] [--loss ce|hinge] [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--table-rows 1024] [--antithetic] [--sigma 0.1] [--shaping none|standardize|rank] [--bias-lr LR] [--adam] [--grad-chunk K] [--natural] [--out PATH]` plus `--hidden 64` (width), `--layers 1` (hidden depth), `--scale fixed|he|none`, `--activation sign|relu`, `--chunk 8192` (sample chunk; GPU memory lever for wide nets — h1024 pop-100 needs `--chunk 1024` or 512)
-- Gaussian ES (sign-quantized, `submission/gaussian-paper`): `cd /data/bes && /data/ste/venv/bin/python experiments/run_ges.py [--population 100] [--lr 0.1] [--iterations 300] [--fitness loss|accuracy] [--loss ce|hinge] [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--table-rows 1024] [--antithetic] [--sigma 1.0] [--init-std 1.0] [--shaping none|standardize|rank] [--adam] [--grad-chunk K] [--out PATH]` plus `--hidden/--layers/--scale/--activation/--chunk/--pop-chunk/--diagnostics/--save-theta` (same semantics as run_es.py; no biases — weights-only, fitness gets `bias=None`)
+- BES: `cd /data/bes && /data/ste/venv/bin/python experiments/run_es.py [--population 100] [--lr 10] [--iterations 300] [--fitness loss|accuracy] [--loss ce|hinge] [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--table-rows 1024] [--antithetic] [--sigma 0.1] [--shaping none|standardize|rank] [--bias-lr LR] [--adam] [--grad-chunk K] [--natural] [--out PATH]` plus `--hidden 64` (width), `--layers 1` (hidden depth), `--scale fixed|he|none`, `--activation sign|relu`, `--chunk 8192` (sample chunk; GPU memory lever for wide nets — h1024 pop-100 needs `--chunk 1024` or 512)
+- Gaussian ES (sign-quantized, `submission/gaussian-paper`): `cd /data/bes && /data/ste/venv/bin/python experiments/run_ges.py [--population 100] [--lr 10] [--iterations 300] [--fitness loss|accuracy] [--loss ce|hinge] [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--table-rows 1024] [--antithetic] [--sigma 1.0] [--init zero|glorot|gaussian] [--init-std 1.0] [--score latent|bernoulli] [--theta-clip] [--shaping none|standardize|rank] [--adam] [--grad-chunk K] [--out PATH]` plus `--hidden/--layers/--scale/--activation/--chunk/--pop-chunk/--diagnostics/--save-theta` (same semantics as run_es.py; no biases — weights-only, fitness gets `bias=None`)
 - Microbial GA: `cd /data/bes && /data/ste/venv/bin/python experiments/run_mga.py [--population 100] [--deme 2] [--crossrate 0.5] [--mutation-rate 0.001] [--bias-std 0.01] [--iterations 300] [--fitness loss|accuracy] [--loss ce|hinge] [--fitness-batch 4096] [--eval-every 10] [--seed 42] [--scale fixed|he|none] [--out PATH]` plus `--hidden 64` (width), `--layers 1` (hidden depth), `--activation sign|relu`, `--chunk 8192`, `--pop-chunk 0`
 - MGA deme sweep (runner defaults reproduce mgab's exact recipe; for the Arc-1 archive use `--iterations 1000 --mutation-rate 1e-5 --bias-std 1e-5 --out-dir results/mga_sweep`): `cd /data/bes && /data/ste/venv/bin/python experiments/run_mga_sweep.py [--demelist 2,4,8,16,32,64,128,256] [--crossrates 0.5,1.0] [--seeds 0,1,2] [--population 256] [--fitness-batch 512] [--iterations 2000] [--mutation-rate 1e-4] [--bias-std 1.0] [--eval-every 10] [--eval-chunk 2048] [--scale fixed|he|none] [--activation sign|relu] [--resume] [--rerun-stale] [--out-dir results/mga_sweep_exact]`
 - MGA sweep figures: `cd /data/bes && /data/ste/venv/bin/python experiments/plot_mga_sweep.py [--in-dir results/mga_sweep_exact] [--out-dir figures/mga_sweep]` (matplotlib installed in the ste venv)
@@ -60,8 +60,8 @@ listed in [`../results/README.md`](../results/README.md).
   100.0] [--sweep-pop 0] [--depth-hidden 256] [--depths 1,2,3] [--shapings
   none,standardize,rank] [--batches 256,1024,4096] [--arms
   pop,depth,shape,batch] [--out-dir results/paper_sweep] [--resume] [--rerun-stale] [--dry-run]`.
-  lr = `--lr-scale`/population (step-size rule for the population-summed
-  estimator; P=100↔lr 1, P=1024↔lr 0.0977). Each run = one subprocess of
+  lr = `--lr-scale` (population-mean estimator, so the rate is
+  population-invariant). Each run = one subprocess of
   `run_es.py` (fresh TF process; recorded-working GPU levers per arch).
   13 cells × 3 seeds = 39 runs, 11 unique configs (the p1024 base cell
   dedupes with shaping-standardize and batch-4096); per-seed JSONs + stdout
@@ -293,11 +293,11 @@ listed in [`../results/README.md`](../results/README.md).
 - `bes/algs/es.py`: BES — Bernoulli logit `p(z=+1) = sigmoid(theta)` over weight
   bits; continuous bias coordinates as Gaussian means `theta_bias` (fixed perturbation
   scale `sigma`; `sigma=0` disables bias learning — biases frozen at 0, update skips
-  the bias gradient). REINFORCE with mean-fitness baseline, population-summed estimator
+  the bias gradient). REINFORCE with mean-fitness baseline, population-mean estimator
   (  Bernoulli score `(z - s)/2` for weights, Gaussian score `(b - theta_bias)/sigma^2`
   for biases; `bias_lr` decouples the bias step from the shared lr — score untouched,
   added 2026-11-11). Per-coordinate Adam preprocessing (`adam=True`, `run_es.py
-  --adam`; added 2026-11-12): population-summed gradients go through a manual
+  --adam`; added 2026-11-12): population-mean gradients go through a manual
   bias-corrected Adam rule (m/v buffers, shared step counter, eps 1e-8) instead of
   raw addition — steps bounded ~lr per coordinate, lr units shift accordingly
   (sweep 1e-4…1e-1). Raw path (default) bit-identical to before.
@@ -330,8 +330,9 @@ listed in [`../results/README.md`](../results/README.md).
   row-chunks of 128 now (bool population built incrementally; RNG stream
   changes for populations > 128, statistically equivalent) — pop-1000
   at h1024×1 runs OK with chunk 512 / grad-chunk 128 / pop-chunk 128.
-  Pop-1000 probe (h1024×1, standardize, σ=0, he, lr 0.1 = pop-100's lr 1
-  scaled 1/P, 300 it, seed 42): val 0.9675 / test 0.9576, still climbing —
+  Pop-1000 probe (h1024×1, standardize, σ=0, he, lr 0.1 under the old
+  population-summed code = lr 100 now, 300 it, seed 42): val 0.9675 / test
+  0.9576, still climbing —
   BEATS the best-on-record h1024×2 pop-100 1000-it result (0.9625/0.9530)
   at ~1/3 the iterations and equal-ish wall-clock; SNR ∝ √P confirmed
   empirically
@@ -381,55 +382,72 @@ listed in [`../results/README.md`](../results/README.md).
   `(f+ - f-)*eps/sigma^2` (expectation `2*grad/sigma` per pair) instead of the
   paper-normalized `(f+ - f-)*eps/(2*sigma)` — vs OpenAI's per-pair
   normalization the bias steps are inflated by `2/sigma`, but under the repo's
-   own population-sum convention the total is `P*grad` either way (SNR-neutral;
-   the real antithetic gain is the variance reduction, not the normalization).
+   own population-mean convention the total is a fixed multiple of `grad`
+   either way (SNR-neutral; the real antithetic gain is the variance
+   reduction, not the normalization).
 - `bes/algs/ges.py`: GaussianES — continuous-latent search distribution for the
-  gaussian-paper (added 2026-11-18): `theta in R^D` init from a zero-mean
-  Gaussian `N(0, init_std^2)` clipped to `[-1, 1]` (exact sign(0) ties have
-  measure zero; bits are quantized as `x > 0`), each generation perturbs with
-  isotropic Gaussian noise
-  at a SHARED FIXED scale `sigma` (locked decision; no per-coordinate sigma),
-  quantizes `sign(theta + sigma*eps)` and evaluates the same `BNNFitness`
-  black box as the Bernoulli ES (weights-only, `bias=None`). REINFORCE score
-  `(x - theta)/sigma^2 = eps/sigma` reduces to the sampling noise; update
-  `theta += lr * sum_i u_i * eps_i / sigma` (population-summed convention,
-  score has unit per-coordinate variance vs BES's bounded `x - s`, so lr
-  units are comparable but tails heavier), and both the init and each update
-  are clipped to `[-1, 1]^D` (the STE latent-weight box enforced by
-  `weight_clip`). The induced bit distribution is
-  Bernoulli with `p_j = Phi(theta_j / sigma)` — same family as BES under a
-  monotone logit reparameterisation (good paper remark). Noise memory: the
-  `(P, D)` float perturbations are needed again at update time, so they are
-  NEVER materialized whole — `sample()`/`update()` replay the identical
-  row-chunked stream, re-created per generation from a splitmix64-mixed seed
-  (`_noise_seed`; TF `Generator.state` assignment is silently ignored and
-  `from_state` does not reproduce the stream, and raw consecutive seeds
-  OVERLAP as philox counters — seed 1 = seed 0 shifted). Table mode
-  (`table_rows>0`) pre-generates theta-independent standard-normal rows
-  (reusable at every theta like BES; update re-gathers the stored
-  generation indices). Antithetic available, default off: pairs `eps`/`-eps`
-  (bits are NOT complements unlike Bernoulli p=0.5; ceil(P/2) rows/gen, odd
-  P adds one unpaired tail). Shaping/adam/grad-chunk mirror BES (grad-chunk
-  sub-chunks the multiply-reduce only — the noise stream is unchanged, so a
-  grad-chunk run is bitwise-identical to the same run without it except fp
-  summation order). Diagnostics: entropy/committed over the induced `p`,
-  plus Gaussian-specific `flip_frac = E[Phi(-|theta|/sigma)]` (perturbation
-  flip probability; the sigma-relative commitment measure); packed layout is
-  10 base scalars + 3 per layer (vs BES's 9 + 2). Smoke result (h64x1 relu
-  he, p100, lr 1, sigma 1, 50 it): val 0.75, committed 66% @ it 50 — commits
-  much faster than the Bernoulli ES at comparable lr; expect an lr sweep.
-  Wide-net memory note: a (T, D) float32 table is ~T*D*4 bytes (h1024 D=813k:
-  T=1024 table = 3.3 GB — use `--table-rows 0` streaming, same gotcha as
-  BES).
-- `bes/algs/mga.py`: MicrobialGA — persistent population (uniform Bernoulli 0.5 weight
-  bits, zero biases) evolved by Harvey-style microbial tournaments (port of the PyTorch
+  gaussian-paper (added 2026-11-18): `theta in R^D` starts at exactly zero by
+  default (`--init zero`, maximum-entropy fair-coin bits; exact sign(0) ties
+  have measure zero; bits are quantized as `x > 0`), or per layer from the
+  Glorot-uniform `U[-sqrt(6/(fan_in+fan_out)), +sqrt(6/(fan_in+fan_out))]`
+  used by the STE `QuantDense` kernels (`--init glorot`), or from a zero-mean
+  Gaussian `N(0, init_std^2)` (`--init gaussian`, the original gaussian-paper
+  recipe). Each generation perturbs with isotropic Gaussian noise at a SHARED
+  FIXED scale `sigma` (locked decision; no per-coordinate sigma), quantizes
+  `sign(theta + sigma*eps)` and evaluates the same `BNNFitness` black box as
+  the Bernoulli ES (weights-only, `bias=None`). The induced bit distribution
+  is Bernoulli with `p_j = Phi(theta_j / sigma)` — same family as BES under a
+  monotone logit reparameterisation. Two score options:
+  - `score=latent` (default): `(x - theta)/sigma^2 = eps/sigma`; update
+    `theta += (lr / P) * sum_i u_i * eps_i / sigma`. The `(P, D)` float
+    perturbations are needed again at update time, so they are NEVER
+    materialized whole — `sample()`/`update()` replay the identical row-chunked
+    stream, re-created per generation from a splitmix64-mixed seed
+    (`_noise_seed`; TF `Generator.state` assignment is silently ignored and
+    `from_state` does not reproduce the stream, and raw consecutive seeds
+    OVERLAP as philox counters — seed 1 = seed 0 shifted).
+  - `score=bernoulli`: exact induced-bit score
+    `(b - p) * phi(theta/sigma) / (sigma * p(1-p))`; update
+    `theta += (lr / P) * sum_i u_i * (b_i - p) * c / sigma`, with stable
+    `c = phi/(p(1-p))` and `c ~ |theta|/sigma` in committed tails. Same
+    expectation as the latent score (it is its conditional expectation given
+    the bits), lower variance, and no noise replay at update time.
+  Theta is NOT clipped by default (`--theta-clip` restores the `[-1,1]` STE
+  box); with `sigma=1` that box would cap `p` at `Phi(1) ~ 0.84` and forbid
+  commitment. Table mode (`table_rows>0`) pre-generates theta-independent
+  standard-normal rows (reusable at every theta like BES; the latent-score
+  update re-gathers the stored generation indices). Antithetic available,
+  default off: pairs `eps`/`-eps` (bits are NOT complements unlike Bernoulli
+  p=0.5; ceil(P/2) rows/gen, odd P adds one unpaired tail; the Bernoulli-score
+  update consumes only the resulting bits). Shaping/adam/grad-chunk mirror
+  BES (grad-chunk sub-chunks the multiply-reduce only; for the latent score
+  the noise stream is unchanged, for the Bernoulli score there is no stream).
+  Diagnostics: entropy/committed over the induced `p`, plus Gaussian-specific
+  `flip_frac = E[Phi(-|theta|/sigma)]` (perturbation flip probability; the
+  sigma-relative commitment measure); packed layout is 10 base scalars + 3 per
+  layer (vs BES's 9 + 2). Wide-net memory note: a (T, D) float32 table is
+  ~T*D*4 bytes (h1024 D=813k: T=1024 table = 3.3 GB — use `--table-rows 0`
+  streaming, same gotcha as BES).
+- `bes/algs/mga.py`: MicrobialGA — persistent population (Bernoulli `p_init` weight
+  bits, default 0.5; zero biases) evolved by Harvey-style microbial tournaments (port of the PyTorch
   reference `/data/mgab`: ring-deme perfect matching via `pair()`, whole-population
   batch fitness via `BNNFitness`, winner/loser crossover/mutation in `tournaments()`;
   `step(fitness_fn)` = pair + evaluate + tournaments). Losers get uniform crossover
   (`crossrate`, per gene incl. biases) then mutation (weight-bit flips at
-  `mutation_rate`, Gaussian bias noise `bias_std`); `deme_size >= P` = fully random
-  matching; tournament losers are overwritten in place. Default eval candidate =
-  current fitness argmax (`best_bits`/`best_bias`). RNG noise (init population,
+  `mutation_rate`, Gaussian bias noise `bias_std`); `bias_mode="frozen"` keeps
+  the zero biases fixed (no bias crossover/mutation, weights-only like BES
+  `sigma=0`); `deme_size >= P` = fully random matching; tournament losers are
+  overwritten in place. Optional Bonsai-style
+  log-space group scales (`num_scale`/`scale_init`, `scale_std`,
+  `scale_crossrate`; per-coordinate winner copy then Gaussian noise) ride along
+  and are passed to `BNNFitness` as the third argument. Tournament-fitness
+  argmax remains available as `best_bits`/`best_bias`/`best_scale`, while the
+  reported validation-selected best-so-far (`consider_best`/`bestsofar_*`) is
+  banked with its val accuracy/loss and step. `run_mga.py --diagnostics` records
+  population-bit-mean entropy/commitment and fitness stats; `--save-best` dumps
+  packed best genomes at snapshot steps; `--save-state`/`--resume-state` provide
+  exact continuation (population, bias, scales, best-so-far, TF/numpy RNG,
+  fitness-sampler RNG/cycle cursor, history) at snapshots and final. RNG noise (init population,
   crossover mask, flip mask) is row-chunked now (`_bool_mask`, adaptive chunk
   min(128, 1GB/(12·D)) — same rule as BES streaming sampling) so pop-1000 at
   h1024 doesn't OOM; RNG stream changes for wide/populations > chunk (statistically
@@ -471,6 +489,9 @@ listed in [`../results/README.md`](../results/README.md).
 - `experiments/plot_mga_sweep.py`: sweep figures — per-crossrate deme trace
   plots + peak/collapse heatmap (deme × crossrate), mirroring mgab's
   `besttest_train_demesize_cr*.png` and `peak_collapse_heatmap.png`.
+- `experiments/plot_mga_run.py`: per-run MGA figures — best-so-far vs
+  current-population-best val accuracy/loss, diagnostics entropy/commitment/
+  fitness traces, and p-histogram snapshots.
 - Maths: `/data/reinforce_maths.tex` (REINFORCE), `/data/comb-exp/essays/es_derivation.md` (ES derivation).
 
 ## Gotchas

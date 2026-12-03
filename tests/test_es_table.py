@@ -79,7 +79,8 @@ def main():
     es = BES(d, p, table_rows=0, seed=0)
     assert es.table_rows is None
     assert es.sample().shape == (p, d)
-    for kwargs in (dict(p_init=0.0), dict(table_rows=-1), dict(sigma=-1.0)):
+    for kwargs in (dict(p_init=0.0), dict(table_rows=-1), dict(sigma=-1.0),
+                   dict(num_scale=-1)):
         try:
             BES(d, p, **kwargs)
             raise AssertionError(f"accepted {kwargs}")
@@ -90,6 +91,32 @@ def main():
         raise AssertionError("accepted population_size=0")
     except ValueError:
         pass
+
+    # 4. group-scale coordinates: antithetic mirroring, odd tail, freeze
+    d_s = 3
+    init_s = np.array([0.1, -0.2, 0.3], dtype="float32")
+    es = BES(d, p, table_rows=t, antithetic=True, seed=0, num_scale=d_s,
+             scale_init=init_s, scale_sigma=0.25)
+    assert es.scale_sigma == 0.25
+    es.sample()
+    assert es.scale.shape == (p, d_s)
+    np.testing.assert_allclose(
+        es.scale.numpy()[:k] + es.scale.numpy()[k:2 * k],
+        np.broadcast_to(2.0 * init_s, (k, d_s)), rtol=1e-6, atol=1e-7)
+
+    es = BES(d, 5, table_rows=t, antithetic=True, seed=0, num_scale=d_s,
+             scale_init=init_s, scale_sigma=0.25)
+    es.sample()
+    np.testing.assert_allclose(
+        es.scale.numpy()[:2] + es.scale.numpy()[2:4],
+        np.broadcast_to(2.0 * init_s, (2, d_s)), rtol=1e-6, atol=1e-7)
+    assert not np.allclose(es.scale.numpy()[4] + init_s, 2.0 * init_s, atol=1e-9)
+
+    es = BES(d, p, table_rows=t, antithetic=True, seed=0, num_scale=d_s,
+             scale_init=init_s, scale_sigma=0.0)
+    es.sample()
+    np.testing.assert_allclose(
+        es.scale.numpy(), np.broadcast_to(init_s, (p, d_s)), rtol=1e-6)
 
     print("perturbation-table sampler OK")
 

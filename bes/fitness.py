@@ -14,6 +14,8 @@ batches of ``batch_size`` (last one partial) and wraps around, i.e. the
 mini-batch tournament protocol of the mgab microbial-GA reference.
 """
 
+import json
+
 import numpy as np
 import tensorflow as tf
 
@@ -21,11 +23,15 @@ from bes import mlp
 
 
 class BNNFitness:
-    """(P, D) bool + (P, D_b) float callable -> (P,) float32 fitness."""
+    """(P, D) bool + (P, D_b) float + (P, D_s) float callable -> (P,) float32.
+
+    The third argument carries the per-individual log-space group scales
+    (``None`` when the runner has none, or when ``group`` is not set).
+    """
 
     def __init__(self, x, y, kind="loss", loss="ce", batch_size=4096, seed=None, shapes=None,
                  chunk_size=8192, schedule="random", scale="fixed", activation="sign",
-                 pop_chunk=None):
+                 pop_chunk=None, group=None):
         if int(batch_size) <= 0:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         if int(chunk_size) <= 0:
@@ -46,6 +52,7 @@ class BNNFitness:
         self.scale = scale
         self.activation = activation
         self.pop_chunk = pop_chunk
+        self.group = group
         self._cycle = 0
         if batch_size >= x.shape[0]:
             self.batch_size = x.shape[0]
@@ -63,13 +70,28 @@ class BNNFitness:
             )
         raise ValueError(f"unknown batch schedule: {self.schedule}")
 
-    def __call__(self, bits, bias):
+    def state_dict(self):
+        """Checkpointable batch-sampler RNG and cycle cursor."""
+        return {
+            "fitness_rng": np.asarray(json.dumps(self.rng.bit_generator.state)),
+            "fitness_cycle": np.int64(self._cycle),
+        }
+
+    def load_state_dict(self, state):
+        """Restore a state produced by :meth:`state_dict` in place."""
+        rng = np.random.default_rng()
+        rng.bit_generator.state = json.loads(
+            str(np.asarray(state["fitness_rng"]).item()))
+        self.rng = rng
+        self._cycle = int(np.asarray(state["fitness_cycle"]))
+
+    def __call__(self, bits, bias, scales=None):
         idx = self._select_indices()
         loss, acc = mlp.population_metrics(
             bits, tf.gather(self.x, idx, axis=0), tf.gather(self.y, idx, axis=0),
             chunk_size=self.chunk_size, shapes=self.shapes,
             loss=self.loss, bias=bias, scale=self.scale, activation=self.activation,
-            pop_chunk=self.pop_chunk,
+            pop_chunk=self.pop_chunk, scales=scales, group=self.group,
         )
         if self.kind == "accuracy":
             return acc

@@ -6,7 +6,8 @@
 #   Stage 3  long runs          P=2048, rank, 5000 it
 #   Stage 4  STE comparison     h256x2, he scale, no-input-quant, 100 epochs:
 #            adam lr 1e-3 + sgd lr {0.003,0.01,0.03}, 5 seeds each
-# lr rule: lr = 100/P. Each run skips itself if its output JSON exists.
+# lr rule: lr = 100 (population-mean update). Each run skips itself if its
+# output JSON exists.
 set -u
 cd "$(dirname "$0")/.."
 PY=${PY:-/data/ste/venv/bin/python}
@@ -18,12 +19,7 @@ export PYTHONUNBUFFERED=1
 COMMON_ES="--hidden 256 --layers 2 --scale he --activation relu --fitness loss --loss ce --sigma 0 --table-rows 0 --chunk 512 --grad-chunk 64 --pop-chunk 128 --eval-every 10 --diagnostics"
 
 lr_for() {
-  case $1 in
-    256)  echo 0.390625 ;;
-    512)  echo 0.1953125 ;;
-    1024) echo 0.09765625 ;;
-    2048) echo 0.048828125 ;;
-  esac
+  echo 100
 }
 
 echo "=== stage 1: population ladder (rank, 2000 it) $(date) ==="
@@ -41,21 +37,21 @@ done
 
 echo "=== stage 2: shaping comparison (standardize, P=2048, 2000 it) $(date) ==="
 for S in 42 43 44 45 46; do
-  OUT="results/es_h256x2_he_relu_p2048_lr0.048828125_shstandardize_seed${S}_t0_diag2000.json"
+  OUT="results/es_h256x2_he_relu_p2048_lr100_shstandardize_seed${S}_t0_diag2000.json"
   if [ -f "$OUT" ]; then echo "skip $OUT"; continue; fi
   echo "--- $(date +%H:%M:%S) shaping std P=2048 seed=$S"
   $PY experiments/run_es.py $COMMON_ES --shaping standardize \
-    --population 2048 --lr 0.048828125 --iterations 2000 --seed "$S" --out "$OUT" \
+    --population 2048 --lr 100 --iterations 2000 --seed "$S" --out "$OUT" \
     || echo "FAILED shaping std seed=$S"
 done
 
 echo "=== stage 3: long runs (rank, P=2048, 5000 it) $(date) ==="
 for S in 42 43 44 45 46; do
-  OUT="results/es_h256x2_he_relu_p2048_lr0.048828125_shrank_seed${S}_t0_diag5000.json"
+  OUT="results/es_h256x2_he_relu_p2048_lr100_shrank_seed${S}_t0_diag5000.json"
   if [ -f "$OUT" ]; then echo "skip $OUT"; continue; fi
   echo "--- $(date +%H:%M:%S) long P=2048 seed=$S"
   $PY experiments/run_es.py $COMMON_ES --shaping rank \
-    --population 2048 --lr 0.048828125 --iterations 5000 --seed "$S" --out "$OUT" \
+    --population 2048 --lr 100 --iterations 5000 --seed "$S" --out "$OUT" \
     || echo "FAILED long seed=$S"
 done
 

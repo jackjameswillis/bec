@@ -2,7 +2,7 @@
 
 Usage:
   /path/to/python experiments/run_ste.py [--epochs 25] [--batch-size 512]
-      [--learning-rate 0.001] [--hidden 64] [--layers 1] [--scale none] [--eval-every N] [--optimizer sgd|adam] [--no-input-quant] [--use-bias] [--seed 42] [--out PATH]
+      [--learning-rate 0.001] [--hidden 64] [--layers 1] [--scale none] [--eval-every N] [--optimizer sgd|adam] [--no-input-quant] [--no-weight-clip] [--use-bias] [--seed 42] [--out PATH]
 """
 
 import argparse
@@ -61,6 +61,9 @@ def main():
     parser.add_argument("--no-input-quant", action="store_true",
                         help="skip the ste_sign input binarisation: the first layer "
                              "takes the raw normalised pixels (full precision)")
+    parser.add_argument("--no-weight-clip", action="store_true",
+                        help="drop the weight_clip kernel constraint: latents are "
+                             "no longer projected onto [-1, 1]")
     parser.add_argument("--use-bias", action="store_true",
                         help="include biases after each per-layer pre-activation "
                              "scale, matching the ES forward; default no biases")
@@ -82,7 +85,8 @@ def main():
     model = ste.build_model(args.learning_rate, use_bias=args.use_bias,
                             hidden_units=args.hidden, hidden_layers=args.layers,
                             scale=args.scale, optimizer=args.optimizer,
-                            input_quant=not args.no_input_quant)
+                            input_quant=not args.no_input_quant,
+                            weight_clip=not args.no_weight_clip)
     history = ste.train(model, x_fit, y_fit, x_val, y_val,
                         batch_size=args.batch_size, epochs=args.epochs,
                         callbacks=[eval_cb] if args.eval_every else None)

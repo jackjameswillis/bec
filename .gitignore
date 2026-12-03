@@ -7,13 +7,5 @@ figures/*
 !results/README.md
 !figures/.gitkeep
 .DS_Store
-submission/*/*.aux
-submission/*/*.bbl
-submission/*/*.blg
-submission/*/*.fdb_latexmk
-submission/*/*.fls
-submission/*/*.log
-submission/*/*.out
-submission/*/*.pdf
-submission/*/*.synctex.gz
-submission/*/*.toc
+papers/
+submission/

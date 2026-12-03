@@ -28,28 +28,61 @@ def make_fitness(args, x_fit, y_fit, shapes):
         batch_size=args.fitness_batch, seed=args.seed + 1, shapes=shapes,
         chunk_size=args.chunk, scale=args.scale, activation=args.activation,
         pop_chunk=args.pop_chunk if args.pop_chunk > 0 else None,
+        group=getattr(args, "group", 0) or None,
     )
 
 
-def metrics(bits, bias, x, y, args, shapes, chunk_size=8192):
+def metrics(bits, bias, x, y, args, shapes, chunk_size=8192, scales=None):
     loss, acc = mlp.population_metrics(
         tf.reshape(bits, (1, -1)), x, y, chunk_size=chunk_size,
         shapes=shapes, loss=args.loss, bias=None if bias is None else tf.reshape(bias, (1, -1)),
         scale=args.scale, activation=args.activation,
+        scales=None if scales is None else tf.reshape(scales, (1, -1)),
+        group=getattr(args, "group", 0) or None,
     )
     return {"loss": float(loss[0]), "accuracy": float(acc[0])}
 
 
+def mode_scales(algo):
+    """Reported-individual group scales in the log-space form consumed by
+    ``mlp.population_metrics`` (which exps internally), or None."""
+    if hasattr(algo, "theta_scale"):
+        theta = algo.theta_scale
+        return theta if int(theta.shape[0]) > 0 else None
+    bestsofar = getattr(algo, "bestsofar_scale", None)
+    if callable(bestsofar):
+        scales = bestsofar()
+        if scales is not None:
+            return scales if int(scales.shape[0]) > 0 else None
+    if hasattr(algo, "best_scale"):
+        scales = algo.best_scale()
+        return scales if int(scales.shape[0]) > 0 else None
+    return None
+
+
+def population_scales(algo, index=None):
+    """Group scales of one population row (or the whole block, or None)."""
+    scales = getattr(algo, "scale", None)
+    if scales is None or int(scales.shape[-1]) == 0:
+        return None
+    return scales if index is None else scales[index]
+
+
 def final_metrics(algo, x_val, y_val, x_test, y_test, args, shapes):
-    """Full val/test metrics of an algorithm's mode/best individual."""
+    """Full val/test metrics of an algorithm's reported individual."""
+    bestsofar_bits = getattr(algo, "bestsofar_bits", None)
     if hasattr(algo, "mode_bits"):
         bits = algo.mode_bits()
         bias = algo.mode_bias() if hasattr(algo, "mode_bias") else None
+    elif callable(bestsofar_bits) and bestsofar_bits() is not None:
+        bits = bestsofar_bits()
+        bias = algo.bestsofar_bias()
     else:
         bits, bias = algo.best_bits(), algo.best_bias()
+    scales = mode_scales(algo)
     return {
-        "val": metrics(bits, bias, x_val, y_val, args, shapes),
-        "test": metrics(bits, bias, x_test, y_test, args, shapes),
+        "val": metrics(bits, bias, x_val, y_val, args, shapes, scales=scales),
+        "test": metrics(bits, bias, x_test, y_test, args, shapes, scales=scales),
     }
 
 
@@ -58,8 +91,11 @@ def snapshot_steps(iterations):
             if s <= iterations}
 
 
-def dump_theta(dumps, step, theta):
-    dumps[f"theta_it{step:05d}"] = theta.numpy().astype(np.float32)
+def dump_theta(dumps, step, algo):
+    dumps[f"theta_it{step:05d}"] = algo.theta.numpy().astype(np.float32)
+    if getattr(algo, "num_scale", 0) > 0:
+        dumps[f"scale_theta_it{step:05d}"] = (
+            algo.theta_scale.numpy().astype(np.float32))
 
 
 def validate_args(parser, args, table=True, grad_chunk=True, pop_chunk=True):
@@ -83,6 +119,11 @@ def validate_args(parser, args, table=True, grad_chunk=True, pop_chunk=True):
         parser.error("--grad-chunk must be non-negative")
     if pop_chunk and args.pop_chunk < 0:
         parser.error("--pop-chunk must be non-negative")
+    if getattr(args, "group", 0) < 0:
+        parser.error("--group must be non-negative (0 = off)")
+    scale_sigma = getattr(args, "scale_sigma", None)
+    if scale_sigma is not None and scale_sigma < 0:
+        parser.error("--scale-sigma must be non-negative")
 
 
 def probability_histogram(probs, bins=32):
@@ -121,15 +162,10 @@ def run_search(algo, args, fitness_fn, x_val, y_val, x_test, y_test,
                shapes, layer_sizes, *, method, bias, extra_diag, out_stem,
                started):
     """Sample/evaluate/log/update loop shared by BES and GaussianES."""
-    history, diag_history, p_snapshots = [], [], []
-    theta_dumps = {}
-    snapshots = snapshot_steps(args.iterations)
-    grad_chunk = args.grad_chunk if args.grad_chunk > 0 else None
-    bestsofar_f, bestsofar_bits, bestsofar_bias = float("-inf"), None, None
-
     def log_eval(step):
+        scales = mode_scales(algo)
         mode = metrics(algo.mode_bits(), algo.mode_bias() if bias else None,
-                       x_val, y_val, args, shapes)
+                       x_val, y_val, args, shapes, scales=scales)
         entry = dict(step=step, mode_val_loss=mode["loss"],
                      mode_val_acc=mode["accuracy"])
         if args.diagnostics:
@@ -137,12 +173,14 @@ def run_search(algo, args, fitness_fn, x_val, y_val, x_test, y_test,
             pop_bias = algo.bias if bias else None
             best = metrics(algo.population[fs["f_argmax"]],
                            None if pop_bias is None else pop_bias[fs["f_argmax"]],
-                           x_val, y_val, args, shapes)
+                           x_val, y_val, args, shapes,
+                           scales=population_scales(algo, fs["f_argmax"]))
             worst = metrics(algo.population[fs["f_argmin"]],
                             None if pop_bias is None else pop_bias[fs["f_argmin"]],
-                            x_val, y_val, args, shapes)
+                            x_val, y_val, args, shapes,
+                            scales=population_scales(algo, fs["f_argmin"]))
             sofar = metrics(bestsofar_bits, bestsofar_bias, x_val, y_val,
-                            args, shapes)
+                            args, shapes, scales=bestsofar_scales)
             entry.update(best_val_loss=best["loss"],
                          best_val_acc=best["accuracy"],
                          worst_val_loss=worst["loss"],
@@ -153,6 +191,13 @@ def run_search(algo, args, fitness_fn, x_val, y_val, x_test, y_test,
               f"{float(algo.fitness_best()):+.4f} | mode net val loss "
               f"{mode['loss']:.4f} acc {mode['accuracy']:.4f}")
         history.append(entry)
+
+    history, diag_history, p_snapshots = [], [], []
+    theta_dumps = {}
+    snapshots = snapshot_steps(args.iterations)
+    grad_chunk = args.grad_chunk if args.grad_chunk > 0 else None
+    bestsofar_f, bestsofar_bits, bestsofar_bias = float("-inf"), None, None
+    bestsofar_scales = None
 
     for step in range(1, args.iterations + 1):
         algo.sample()
@@ -168,11 +213,12 @@ def run_search(algo, args, fitness_fn, x_val, y_val, x_test, y_test,
                 bestsofar_bits = algo.population[diag["f_argmax"]]
                 if bias:
                     bestsofar_bias = algo.bias[diag["f_argmax"]]
+                bestsofar_scales = population_scales(algo, diag["f_argmax"])
             if step in snapshots:
                 p_snapshots.append(dict(
                     step=step, hist=probability_histogram(algo.probs())))
         if args.save_theta and step in snapshots:
-            dump_theta(theta_dumps, step, algo.theta)
+            dump_theta(theta_dumps, step, algo)
         algo.update(args.lr, grad_chunk=grad_chunk)
         if step == args.iterations or (
                 args.eval_every > 0 and step % args.eval_every == 0):
@@ -196,7 +242,7 @@ def run_search(algo, args, fitness_fn, x_val, y_val, x_test, y_test,
     print(f"Mode-net test accuracy: {final['test']['accuracy']:.4f} | wrote {out}")
     if args.save_theta:
         if args.iterations not in snapshots:
-            dump_theta(theta_dumps, args.iterations, algo.theta)
+            dump_theta(theta_dumps, args.iterations, algo)
         theta_path = out.with_name(out.stem + "_theta.npz")
         np.savez_compressed(theta_path, **theta_dumps)
         print(f"saved theta snapshots to {theta_path}")

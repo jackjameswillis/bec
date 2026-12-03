@@ -7,7 +7,8 @@ Checks:
 2. ``schedule="random"`` still draws fixed-size batches without replacement
    per call, reproducibly under ``seed``;
 3. an oversized batch is clamped to the dataset size in both modes;
-4. unknown schedules raise.
+4. unknown schedules raise;
+5. ``state_dict``/``load_state_dict`` round-trip the RNG and cycle cursor.
 """
 
 import sys
@@ -63,7 +64,17 @@ def main():
     except ValueError:
         pass
 
-    # 5. invalid sizes rejected at construction
+    # 5. state dict restores the RNG stream / cycle cursor
+    for schedule in ("random", "cycle"):
+        fn = fitness_fn(n, batch, schedule, seed=5)
+        state = fn.state_dict()
+        seq = [fn._select_indices().numpy().tolist() for _ in range(3)]
+        restored = fitness_fn(n, batch, schedule, seed=999)
+        restored.load_state_dict(state)
+        assert [restored._select_indices().numpy().tolist()
+                for _ in range(3)] == seq, schedule
+
+    # 6. invalid sizes rejected at construction
     x, y = constant(10)
     for kwargs in (dict(batch_size=0), dict(chunk_size=0), dict(pop_chunk=0)):
         try:
